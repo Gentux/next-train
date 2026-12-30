@@ -1,5 +1,7 @@
-// Set this to your deployed Supabase Edge Function URL.
+// Set these to your deployed Supabase Edge Function URL and Supabase anon key
+// (never use the service_role key or PRIM_API_KEY in the web client).
 const API_URL = "";
+const API_TOKEN = "";
 
 const statusEl = document.getElementById("status");
 const stopsEl = document.getElementById("stops");
@@ -34,9 +36,10 @@ function renderCard(card) {
   meta.className = "card-meta";
 
   const timeAndPlatform = document.createElement("span");
+  const displayTime = card.time || "—";
   timeAndPlatform.textContent = card.platform
-    ? `${card.time} • ${card.platform}`
-    : card.time;
+    ? `${displayTime} • ${card.platform}`
+    : displayTime;
 
   const following = document.createElement("span");
   following.textContent = card.next.length > 1 ? `next: ${card.next[1]}m` : "";
@@ -76,7 +79,13 @@ async function fetchDepartures() {
   setStatus("Refreshing...");
 
   try {
-    const response = await fetch(API_URL);
+    const headers = API_TOKEN
+      ? {
+          Authorization: `Bearer ${API_TOKEN}`,
+          apikey: API_TOKEN,
+        }
+      : {};
+    const response = await fetch(API_URL, { headers });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }

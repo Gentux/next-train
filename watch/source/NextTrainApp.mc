@@ -5,11 +5,18 @@ import Toybox.Position;
 import Toybox.WatchUi;
 
 class NextTrainApp extends Application.AppBase {
+    private const REFETCH_DISTANCE_KM = 1.0d;
     private var _model as NextTrainModel;
+    private var _hasFetched as Boolean;
+    private var _fetchedLat as Double?;
+    private var _fetchedLon as Double?;
 
     function initialize() {
         AppBase.initialize();
         _model = new NextTrainModel();
+        _hasFetched = false;
+        _fetchedLat = null;
+        _fetchedLon = null;
     }
 
     function getModel() as NextTrainModel {
@@ -63,14 +70,40 @@ class NextTrainApp extends Application.AppBase {
         }
 
         var coords = pos.toDegrees();
-        if (_model.setPosition(coords[0], coords[1], true)) {
+        var lat = coords[0];
+        var lon = coords[1];
+        var reordered = _model.setPosition(lat, lon, true);
+
+        if (shouldRefetchForPosition(lat, lon)) {
+            fetchDepartures();
+        } else if (reordered) {
             WatchUi.requestUpdate();
         }
     }
 
+    private function shouldRefetchForPosition(lat as Double, lon as Double) as Boolean {
+        if (!_hasFetched) {
+            return false;
+        }
+        var prevLat = _fetchedLat;
+        var prevLon = _fetchedLon;
+        if (prevLat == null || prevLon == null) {
+            return true;
+        }
+        return _model.haversineKm(prevLat, prevLon, lat, lon) >= REFETCH_DISTANCE_KM;
+    }
+
+    private function buildRequestUrl(baseUrl as String, lat as Double?, lon as Double?) as String {
+        if (lat == null || lon == null) {
+            return baseUrl;
+        }
+        var separator = baseUrl.find("?") != null ? "&" : "?";
+        return baseUrl + separator + "lat=" + lat.format("%.5f") + "&lon=" + lon.format("%.5f");
+    }
+
     function fetchDepartures() as Void {
-        var url = _model.getEndpointUrl();
-        if (url.length() == 0) {
+        var baseUrl = _model.getEndpointUrl();
+        if (baseUrl.length() == 0) {
             _model.isLoading = false;
             _model.errorMessage = "No URL set";
             WatchUi.requestUpdate();
@@ -85,6 +118,13 @@ class NextTrainApp extends Application.AppBase {
             return;
         }
 
+        var lat = _model.getLastLat();
+        var lon = _model.getLastLon();
+        var url = buildRequestUrl(baseUrl, lat, lon);
+
+        _hasFetched = true;
+        _fetchedLat = lat;
+        _fetchedLon = lon;
         _model.isLoading = true;
         WatchUi.requestUpdate();
 

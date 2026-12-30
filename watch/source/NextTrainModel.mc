@@ -187,6 +187,14 @@ class NextTrainModel {
         return !newFirstId.equals(previousFirstId);
     }
 
+    function getLastLat() as Double? {
+        return _lastLat;
+    }
+
+    function getLastLon() as Double? {
+        return _lastLon;
+    }
+
     private function computeStopDistance(stop as Object?, userLat as Double, userLon as Double) as Double {
         if (!(stop instanceof Dictionary)) {
             return 1.0e9d;
@@ -199,7 +207,7 @@ class NextTrainModel {
         return haversineKm(userLat, userLon, stopLat, stopLon);
     }
 
-    private function haversineKm(lat1 as Double, lon1 as Double, lat2 as Double, lon2 as Double) as Double {
+    function haversineKm(lat1 as Double, lon1 as Double, lat2 as Double, lon2 as Double) as Double {
         var dLat = Math.toRadians(lat2 - lat1);
         var dLon = Math.toRadians(lon2 - lon1);
         var rLat1 = Math.toRadians(lat1);

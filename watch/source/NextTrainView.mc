@@ -137,18 +137,23 @@ class NextTrainView extends WatchUi.View {
         lineColor as Number,
         stopName as String
     ) as Void {
-        var badgeSize = 30;
+        var badgeHeight = 30;
+        var badgeTextWidth = dc.getTextWidthInPixels(lineCode, Graphics.FONT_XTINY);
+        var badgeWidth = badgeTextWidth + 16;
+        if (badgeWidth < 30) {
+            badgeWidth = 30;
+        }
         var gap = 10;
         var nameWidth = dc.getTextWidthInPixels(stopName, Graphics.FONT_SMALL);
-        var totalWidth = badgeSize + gap + nameWidth;
+        var totalWidth = badgeWidth + gap + nameWidth;
         var startX = cx - (totalWidth / 2);
 
         dc.setColor(lineColor, Graphics.COLOR_TRANSPARENT);
-        dc.fillRoundedRectangle(startX, y - (badgeSize / 2), badgeSize, badgeSize, 6);
+        dc.fillRoundedRectangle(startX, y - (badgeHeight / 2), badgeWidth, badgeHeight, 6);
 
         dc.setColor(TEXT_DARK, Graphics.COLOR_TRANSPARENT);
         dc.drawText(
-            startX + (badgeSize / 2),
+            startX + (badgeWidth / 2),
             y,
             Graphics.FONT_XTINY,
             lineCode,
@@ -157,7 +162,7 @@ class NextTrainView extends WatchUi.View {
 
         dc.setColor(TEXT_PRIMARY, Graphics.COLOR_TRANSPARENT);
         dc.drawText(
-            startX + badgeSize + gap,
+            startX + badgeWidth + gap,
             y,
             Graphics.FONT_SMALL,
             stopName,

@@ -1,5 +1,5 @@
 // Supabase Edge Function: transilien-next
-// Queries the PRIM API (stop-monitoring) and returns a compact v1 JSON payload.
+// Queries the PRIM API (stop-monitoring) and returns a compact v1-v3 JSON payload.
 // Contract source of truth: SPEC.md
 
 export interface DepartureCard {
@@ -22,6 +22,11 @@ export interface StopSchedule {
 export interface NextTrainResponse {
   updated_at: string;
   stops: StopSchedule[];
+}
+
+export interface Coordinates {
+  lat: number;
+  lon: number;
 }
 
 export interface PrimStopMonitoringPayload {
@@ -57,13 +62,26 @@ interface ParsedDeparture {
 
 export const PRIM_ENDPOINT =
   "https://prim.iledefrance-mobilites.fr/marketplace/stop-monitoring";
+
 export const LINE_R_REF = "STIF:Line::C01731:";
 export const LINE_R_CODE = "R";
 export const LINE_R_COLOR = "#FF82B4";
 
+export const LINE_34_REF = "STIF:Line::C00815:";
+export const LINE_34_CODE = "34";
+export const LINE_34_COLOR = "#3C91DC";
+
 export const BOURRON_STOP_REF = "STIF:StopArea:SP:47124:";
 export const GDL_STOP_REF = "STIF:StopArea:SP:470195:";
 export const MONTARGIS_DEST_REF = "STIF:StopArea:SP:411482:";
+
+export const MELUN_STOP_REF = "STIF:StopArea:SP:426229:";
+export const MELUN_LAT = 48.5262;
+export const MELUN_LON = 2.6558;
+export const MELUN_RADIUS_KM = 5;
+const CHATEAU_LANDON_DEST_REF = "STIF:StopPoint:Q:34048:";
+
+const EARTH_RADIUS_KM = 6371;
 
 const PARIS_TIME_FORMATTER = new Intl.DateTimeFormat("fr-FR", {
   timeZone: "Europe/Paris",
@@ -88,6 +106,54 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function toRadians(deg: number): number {
+  return (deg * Math.PI) / 180;
+}
+
+export function haversineKm(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
+  const dLat = toRadians(lat2 - lat1);
+  const dLon = toRadians(lon2 - lon1);
+  const rLat1 = toRadians(lat1);
+  const rLat2 = toRadians(lat2);
+  const sinLat = Math.sin(dLat / 2);
+  const sinLon = Math.sin(dLon / 2);
+  const a = Math.min(
+    1,
+    sinLat * sinLat + Math.cos(rLat1) * Math.cos(rLat2) * sinLon * sinLon,
+  );
+  return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export function parseCoordinates(url: URL): Coordinates | null {
+  const rawLat = url.searchParams.get("lat");
+  const rawLon = url.searchParams.get("lon");
+  if (!rawLat || !rawLon) {
+    return null;
+  }
+  const lat = Number(rawLat);
+  const lon = Number(rawLon);
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon) ||
+    lat < -90 ||
+    lat > 90 ||
+    lon < -180 ||
+    lon > 180
+  ) {
+    return null;
+  }
+  return { lat, lon };
+}
+
+export function isNearMelun(coords: Coordinates): boolean {
+  return haversineKm(coords.lat, coords.lon, MELUN_LAT, MELUN_LON) <= MELUN_RADIUS_KM;
+}
+
 export function normalizePlatform(raw: unknown): string | null {
   if (typeof raw !== "string") {
     return null;
@@ -110,6 +176,7 @@ export function computeRemainingMinutes(departure: Date, now: Date): number {
 export function extractDepartures(
   payload: PrimStopMonitoringPayload,
   now: Date,
+  lineRef: string = LINE_R_REF,
 ): ParsedDeparture[] {
   const visits = payload.Siri?.ServiceDelivery?.StopMonitoringDelivery?.[0]
     ?.MonitoredStopVisit ?? [];
@@ -118,7 +185,7 @@ export function extractDepartures(
 
   for (const visit of visits) {
     const journey = visit.MonitoredVehicleJourney;
-    if (!journey || journey.LineRef?.value !== LINE_R_REF) {
+    if (!journey || journey.LineRef?.value !== lineRef) {
       continue;
     }
 
@@ -158,13 +225,15 @@ function buildCard(
   title: string,
   departures: ParsedDeparture[],
   now: Date,
+  line: string = LINE_R_CODE,
+  color: string = LINE_R_COLOR,
 ): DepartureCard {
   const top = departures.slice(0, 2);
   const first = top[0];
   return {
     title,
-    line: LINE_R_CODE,
-    color: LINE_R_COLOR,
+    line,
+    color,
     next: top.map((d) => computeRemainingMinutes(d.depDate, now)),
     time: first ? formatParisTime(first.depDate) : "",
     platform: first ? first.platform : null,
@@ -225,41 +294,91 @@ function buildGdlCards(
   ];
 }
 
+function melunDestinationLabel(dep: ParsedDeparture): string {
+  if (
+    dep.destRef === CHATEAU_LANDON_DEST_REF ||
+    dep.destName.toLowerCase().includes("verdun")
+  ) {
+    return "Château-Landon";
+  }
+  return dep.destName || "South";
+}
+
+function buildMelunCards(
+  departures: ParsedDeparture[],
+  now: Date,
+): DepartureCard[] {
+  if (departures.length === 0) {
+    return [buildCard("Melun → Château-Landon", [], now, LINE_34_CODE, LINE_34_COLOR)];
+  }
+
+  const groups = new Map<string, ParsedDeparture[]>();
+  for (const dep of departures) {
+    const label = melunDestinationLabel(dep);
+    const group = groups.get(label) ?? [];
+    group.push(dep);
+    groups.set(label, group);
+  }
+
+  const sortedGroups = [...groups.entries()].sort(
+    ([, a], [, b]) => a[0].depDate.getTime() - b[0].depDate.getTime(),
+  );
+
+  return sortedGroups.map(([label, deps]) =>
+    buildCard(`Melun → ${label}`, deps, now, LINE_34_CODE, LINE_34_COLOR)
+  );
+}
+
 export function buildNextTrainResponse(
   bourronPayload: PrimStopMonitoringPayload,
   gdlPayload: PrimStopMonitoringPayload,
   now: Date = new Date(),
+  melunPayload?: PrimStopMonitoringPayload | null,
 ): NextTrainResponse {
-  const bourronDepartures = extractDepartures(bourronPayload, now);
-  const gdlDepartures = extractDepartures(gdlPayload, now);
+  const bourronDepartures = extractDepartures(bourronPayload, now, LINE_R_REF);
+  const gdlDepartures = extractDepartures(gdlPayload, now, LINE_R_REF);
+
+  const stops: StopSchedule[] = [
+    {
+      id: "bourron",
+      name: "Bourron",
+      lat: 48.3422,
+      lon: 2.7106,
+      cards: buildBourronCards(bourronDepartures, now),
+    },
+    {
+      id: "gdl",
+      name: "Gare de Lyon",
+      lat: 48.8448,
+      lon: 2.3735,
+      cards: buildGdlCards(gdlDepartures, now),
+    },
+  ];
+
+  if (melunPayload) {
+    const melunDepartures = extractDepartures(melunPayload, now, LINE_34_REF);
+    stops.push({
+      id: "melun",
+      name: "Melun",
+      lat: MELUN_LAT,
+      lon: MELUN_LON,
+      cards: buildMelunCards(melunDepartures, now),
+    });
+  }
 
   return {
     updated_at: now.toISOString(),
-    stops: [
-      {
-        id: "bourron",
-        name: "Bourron",
-        lat: 48.3422,
-        lon: 2.7106,
-        cards: buildBourronCards(bourronDepartures, now),
-      },
-      {
-        id: "gdl",
-        name: "Gare de Lyon",
-        lat: 48.8448,
-        lon: 2.3735,
-        cards: buildGdlCards(gdlDepartures, now),
-      },
-    ],
+    stops,
   };
 }
 
 async function fetchStopMonitoring(
   stopRef: string,
+  lineRef: string,
   apiKey: string,
 ): Promise<PrimStopMonitoringPayload> {
   const url = `${PRIM_ENDPOINT}?MonitoringRef=${encodeURIComponent(stopRef)}&LineRef=${
-    encodeURIComponent(LINE_R_REF)
+    encodeURIComponent(lineRef)
   }`;
   const response = await fetch(url, {
     headers: {
@@ -291,13 +410,27 @@ if (import.meta.main) {
       return jsonResponse({ error: "PRIM_API_KEY is not configured" }, 500);
     }
 
+    const coords = parseCoordinates(new URL(req.url));
+    const includeMelun = coords !== null && isNearMelun(coords);
+
     try {
-      const [bourronPayload, gdlPayload] = await Promise.all([
-        fetchStopMonitoring(BOURRON_STOP_REF, primApiKey),
-        fetchStopMonitoring(GDL_STOP_REF, primApiKey),
+      const melunPromise = includeMelun
+        ? fetchStopMonitoring(MELUN_STOP_REF, LINE_34_REF, primApiKey).catch((error) => {
+          const message = error instanceof Error ? error.message : "Melun PRIM error";
+          console.warn("transilien-next secondary stop error:", message);
+          return null;
+        })
+        : Promise.resolve(null);
+
+      const [bourronPayload, gdlPayload, melunPayload] = await Promise.all([
+        fetchStopMonitoring(BOURRON_STOP_REF, LINE_R_REF, primApiKey),
+        fetchStopMonitoring(GDL_STOP_REF, LINE_R_REF, primApiKey),
+        melunPromise,
       ]);
 
-      return jsonResponse(buildNextTrainResponse(bourronPayload, gdlPayload));
+      return jsonResponse(
+        buildNextTrainResponse(bourronPayload, gdlPayload, new Date(), melunPayload),
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : "Upstream PRIM error";
       console.error("transilien-next error:", message);

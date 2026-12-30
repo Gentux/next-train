@@ -5,6 +5,7 @@ const API_TOKEN = "sb_publishable_xKW8GV5v8G2zMDA7olTZQQ_ZppnxOkV";
 const CACHE_KEY = "next-train:last-payload";
 const POSITION_CACHE_KEY = "next-train:last-position";
 const AUTO_REFRESH_MS = 45_000;
+const REFETCH_DISTANCE_KM = 1;
 const EARTH_RADIUS_KM = 6371;
 
 const statusEl = document.getElementById("status");
@@ -13,6 +14,8 @@ const refreshBtn = document.getElementById("refresh-btn");
 
 let hasRenderedData = false;
 let isFetching = false;
+let hasFetched = false;
+let lastFetchedPosition = null;
 let lastData = null;
 let lastPosition = loadPosition();
 
@@ -171,6 +174,25 @@ function renderStops(data) {
   hasRenderedData = orderedStops.length > 0;
 }
 
+function buildRequestUrl(baseUrl, position) {
+  if (!position) return baseUrl;
+  const separator = baseUrl.includes("?") ? "&" : "?";
+  return `${baseUrl}${separator}lat=${position.lat.toFixed(5)}&lon=${position.lon.toFixed(5)}`;
+}
+
+function shouldRefetchForPosition(nextPos) {
+  if (!hasFetched) return false;
+  if (!lastFetchedPosition) return true;
+  return (
+    haversineKm(
+      lastFetchedPosition.lat,
+      lastFetchedPosition.lon,
+      nextPos.lat,
+      nextPos.lon,
+    ) >= REFETCH_DISTANCE_KM
+  );
+}
+
 function requestLocation() {
   if (!navigator.geolocation) return;
 
@@ -187,6 +209,11 @@ function requestLocation() {
 
       lastPosition = nextPos;
       savePosition(nextPos);
+
+      if (shouldRefetchForPosition(nextPos)) {
+        fetchDepartures();
+        return;
+      }
 
       if (lastData && Array.isArray(lastData.stops)) {
         const nextFirstId = sortStopsByDistance(lastData.stops, lastPosition)[0]?.id;
@@ -213,6 +240,11 @@ async function fetchDepartures() {
     return;
   }
 
+  const reqPosition = lastPosition;
+  const requestUrl = buildRequestUrl(API_URL, reqPosition);
+  hasFetched = true;
+  lastFetchedPosition = reqPosition;
+
   isFetching = true;
   refreshBtn.disabled = true;
   if (!hasRenderedData) {
@@ -220,7 +252,7 @@ async function fetchDepartures() {
   }
 
   try {
-    const response = await fetch(API_URL, {
+    const response = await fetch(requestUrl, {
       headers: {
         Authorization: `Bearer ${API_TOKEN}`,
         apikey: API_TOKEN,

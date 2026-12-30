@@ -3,4 +3,6 @@
 module LocalConfig {
     const ENDPOINT_URL = "https://epxoxcwmmijclusuwsvz.supabase.co/functions/v1/transilien-next";
     const AUTH_TOKEN = "";
+    const PROFILE_CODE = "";
+    const SHOW_OPTIONAL = false;
 }

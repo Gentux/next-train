@@ -2,14 +2,18 @@ import Toybox.Application;
 import Toybox.Communications;
 import Toybox.Lang;
 import Toybox.Position;
+import Toybox.Timer;
 import Toybox.WatchUi;
 
 class NextTrainApp extends Application.AppBase {
     private const REFETCH_DISTANCE_KM = 1.0d;
+    private const STALE_TICK_MS = 60000;
+
     private var _model as NextTrainModel;
     private var _hasFetched as Boolean;
     private var _fetchedLat as Double?;
     private var _fetchedLon as Double?;
+    private var _staleTimer as Timer.Timer?;
 
     function initialize() {
         AppBase.initialize();
@@ -17,6 +21,7 @@ class NextTrainApp extends Application.AppBase {
         _hasFetched = false;
         _fetchedLat = null;
         _fetchedLon = null;
+        _staleTimer = null;
     }
 
     function getModel() as NextTrainModel {
@@ -24,6 +29,7 @@ class NextTrainApp extends Application.AppBase {
     }
 
     function onStop(state as Dictionary?) as Void {
+        stopStaleTimer();
         try {
             Position.enableLocationEvents(Position.LOCATION_DISABLE, null);
         } catch (ex) {
@@ -35,6 +41,35 @@ class NextTrainApp extends Application.AppBase {
         initPosition();
         fetchDepartures();
         return [new NextTrainView(_model), new NextTrainDelegate(self)];
+    }
+
+    private function startStaleTimer() as Void {
+        if (_staleTimer != null) {
+            return;
+        }
+        var timer = new Timer.Timer();
+        timer.start(method(:onStaleTick), STALE_TICK_MS, true);
+        _staleTimer = timer;
+    }
+
+    private function stopStaleTimer() as Void {
+        var timer = _staleTimer;
+        if (timer != null) {
+            timer.stop();
+            _staleTimer = null;
+        }
+    }
+
+    function onStaleTick() as Void {
+        if (!_model.isCached) {
+            stopStaleTimer();
+            return;
+        }
+        if (!_model.isDataFresh()) {
+            _model.clearData();
+            stopStaleTimer();
+        }
+        WatchUi.requestUpdate();
     }
 
     private function initPosition() as Void {
@@ -93,12 +128,30 @@ class NextTrainApp extends Application.AppBase {
         return _model.haversineKm(prevLat, prevLon, lat, lon) >= REFETCH_DISTANCE_KM;
     }
 
-    private function buildRequestUrl(baseUrl as String, lat as Double?, lon as Double?) as String {
-        if (lat == null || lon == null) {
-            return baseUrl;
+    private function appendQueryParam(url as String, key as String, value as String) as String {
+        var separator = url.find("?") != null ? "&" : "?";
+        return url + separator + key + "=" + value;
+    }
+
+    private function buildRequestUrl(
+        baseUrl as String,
+        profileCode as String,
+        showOptional as Boolean,
+        lat as Double?,
+        lon as Double?
+    ) as String {
+        var url = baseUrl;
+        if (profileCode.length() > 0) {
+            url = appendQueryParam(url, "profile", Communications.encodeURL(profileCode));
         }
-        var separator = baseUrl.find("?") != null ? "&" : "?";
-        return baseUrl + separator + "lat=" + lat.format("%.5f") + "&lon=" + lon.format("%.5f");
+        if (showOptional) {
+            url = appendQueryParam(url, "show_optional", "true");
+        }
+        if (lat != null && lon != null) {
+            url = appendQueryParam(url, "lat", lat.format("%.5f"));
+            url = appendQueryParam(url, "lon", lon.format("%.5f"));
+        }
+        return url;
     }
 
     function fetchDepartures() as Void {
@@ -118,9 +171,11 @@ class NextTrainApp extends Application.AppBase {
             return;
         }
 
+        var profileCode = _model.getProfileCode();
+        var showOptional = _model.getShowOptional();
         var lat = _model.getLastLat();
         var lon = _model.getLastLon();
-        var url = buildRequestUrl(baseUrl, lat, lon);
+        var url = buildRequestUrl(baseUrl, profileCode, showOptional, lat, lon);
 
         _hasFetched = true;
         _fetchedLat = lat;
@@ -151,18 +206,25 @@ class NextTrainApp extends Application.AppBase {
 
         if (responseCode == 200 && data instanceof Dictionary) {
             if (_model.saveAndApply(data)) {
+                stopStaleTimer();
                 WatchUi.requestUpdate();
                 return;
             }
             _model.errorMessage = "Bad payload";
         } else if (responseCode < 0) {
             _model.errorMessage = "Offline";
+        } else if (responseCode == 404) {
+            _model.errorMessage = "Bad profile";
         } else {
             _model.errorMessage = "HTTP " + responseCode.toString();
         }
 
-        if (_model.hasData()) {
+        if (_model.isDataFresh()) {
             _model.isCached = true;
+            startStaleTimer();
+        } else {
+            _model.clearData();
+            stopStaleTimer();
         }
         WatchUi.requestUpdate();
     }

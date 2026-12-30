@@ -1,11 +1,13 @@
 import Toybox.Application;
 import Toybox.Lang;
 import Toybox.Math;
+import Toybox.Time;
 
 class NextTrainModel {
-    private const STORAGE_KEY = "last_payload";
+    private const LEGACY_STORAGE_KEY = "last_payload";
     private const LAST_POS_KEY = "last_position";
     private const EARTH_RADIUS_KM = 6371.0d;
+    const STALE_TTL_SEC = 600;
     const DEFAULT_LINE_COLOR = 0xFF82B4;
 
     var stops as Array;
@@ -16,6 +18,7 @@ class NextTrainModel {
     var isCached as Boolean;
     var errorMessage as String?;
     var userSelectedStop as Boolean;
+    var fetchedAtSec as Number?;
 
     private var _lastLat as Double?;
     private var _lastLon as Double?;
@@ -25,14 +28,23 @@ class NextTrainModel {
         updatedAt = "";
         stopIndex = 0;
         cardIndex = 0;
-        isLoading = false;
+        isLoading = true;
         isCached = false;
         errorMessage = null;
         userSelectedStop = false;
+        fetchedAtSec = null;
         _lastLat = null;
         _lastLon = null;
+        clearLegacyPayloadCache();
         loadLastPosition();
-        loadCache();
+    }
+
+    private function clearLegacyPayloadCache() as Void {
+        try {
+            Application.Storage.deleteValue(LEGACY_STORAGE_KEY);
+        } catch (ex) {
+            // Safe ignore if storage entry does not exist.
+        }
     }
 
     function getEndpointUrl() as String {
@@ -43,16 +55,57 @@ class NextTrainModel {
         return getConfigString("authToken", LocalConfig.AUTH_TOKEN);
     }
 
-    private function getConfigString(key as String, fallback as String) as String {
+    function getProfileCode() as String {
+        var raw = getConfigString("profileCode", LocalConfig.PROFILE_CODE);
+        return trimSpaces(raw).toUpper();
+    }
+
+    function getShowOptional() as Boolean {
         try {
-            var value = Application.Properties.getValue(key);
-            if (value instanceof String && value.length() > 0) {
+            var value = Application.Properties.getValue("showOptional");
+            if (value instanceof Boolean) {
                 return value;
             }
         } catch (ex) {
             // Properties may be unavailable on sideloaded builds; fall back to LocalConfig.
         }
+        return LocalConfig.SHOW_OPTIONAL;
+    }
+
+    private function getConfigString(key as String, fallback as String) as String {
+        try {
+            var value = Application.Properties.getValue(key);
+            if (value instanceof String && trimSpaces(value).length() > 0) {
+                return trimSpaces(value);
+            }
+        } catch (ex) {
+            // Properties may be unavailable on sideloaded builds; fall back to LocalConfig.
+        }
         return fallback;
+    }
+
+    private function trimSpaces(raw as String) as String {
+        var len = raw.length();
+        var start = 0;
+        while (start < len) {
+            var ch = raw.substring(start, start + 1);
+            if (ch != null && (ch.equals(" ") || ch.equals("\t") || ch.equals("\n") || ch.equals("\r"))) {
+                start++;
+            } else {
+                break;
+            }
+        }
+        var end = len;
+        while (end > start) {
+            var ch = raw.substring(end - 1, end);
+            if (ch != null && (ch.equals(" ") || ch.equals("\t") || ch.equals("\n") || ch.equals("\r"))) {
+                end--;
+            } else {
+                break;
+            }
+        }
+        var sliced = raw.substring(start, end);
+        return sliced != null ? sliced : "";
     }
 
     private function loadLastPosition() as Void {
@@ -91,31 +144,44 @@ class NextTrainModel {
         return false;
     }
 
-    private function loadCache() as Void {
-        try {
-            var cached = Application.Storage.getValue(STORAGE_KEY);
-            if (cached instanceof Dictionary) {
-                if (applyPayload(cached as Dictionary)) {
-                    isCached = true;
-                }
-            }
-        } catch (ex) {
-            // Ignore unreadable legacy cache entries.
-        }
-    }
-
     function saveAndApply(payload as Dictionary) as Boolean {
         if (!applyPayload(payload)) {
             return false;
         }
+        fetchedAtSec = Time.now().value();
         isCached = false;
         errorMessage = null;
-        try {
-            Application.Storage.setValue(STORAGE_KEY, payload as Application.Storage.ValueType);
-        } catch (ex) {
-            // Non-fatal if storage write fails.
-        }
         return true;
+    }
+
+    function clearData() as Void {
+        stops = [] as Array;
+        updatedAt = "";
+        stopIndex = 0;
+        cardIndex = 0;
+        isCached = false;
+        fetchedAtSec = null;
+    }
+
+    function getElapsedMinutes() as Number {
+        var fetched = fetchedAtSec;
+        if (fetched == null) {
+            return 0;
+        }
+        var elapsedSec = Time.now().value() - fetched;
+        if (elapsedSec <= 0) {
+            return 0;
+        }
+        return elapsedSec / 60;
+    }
+
+    function isDataFresh() as Boolean {
+        var fetched = fetchedAtSec;
+        if (fetched == null || stops.size() == 0) {
+            return false;
+        }
+        var elapsedSec = Time.now().value() - fetched;
+        return elapsedSec >= 0 && elapsedSec <= STALE_TTL_SEC;
     }
 
     private function applyPayload(payload as Dictionary) as Boolean {

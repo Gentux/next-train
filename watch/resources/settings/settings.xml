@@ -5,4 +5,10 @@
     <setting propertyKey="@Properties.authToken" title="@Strings.AuthTokenLabel">
         <settingConfig type="alphaNumeric"/>
     </setting>
+    <setting propertyKey="@Properties.profileCode" title="@Strings.ProfileCodeLabel">
+        <settingConfig type="alphaNumeric"/>
+    </setting>
+    <setting propertyKey="@Properties.showOptional" title="@Strings.ShowOptionalLabel">
+        <settingConfig type="boolean"/>
+    </setting>
 </settings>

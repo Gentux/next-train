@@ -32,17 +32,23 @@ class NextTrainView extends WatchUi.View {
             return;
         }
 
+        var elapsedMin = _model.isCached ? _model.getElapsedMinutes() : 0;
+        var rawNextList = getNextList(card);
+        var nextList = adjustNextList(rawNextList, elapsedMin);
+        var firstDropped = (elapsedMin > 0 && rawNextList.size() > 0 &&
+            rawNextList[0] instanceof Number && ((rawNextList[0] as Number) - elapsedMin) < 0);
+
         var lineCode = getStringField(card, "line", "R");
         var lineColor = _model.parseHexColor(card.get("color") as Object?);
         var stopName = getStringField(stop, "name", "");
         var title = getStringField(card, "title", "");
-        var direction = extractDirection(title);
-        var timeStr = getStringField(card, "time", "");
-        var platform = getOptionalString(card, "platform");
-        var nextList = getNextList(card);
+        var rawDirection = extractDirection(title);
+        var direction = truncateToWidth(dc, rawDirection, Graphics.FONT_XTINY, (w * 78) / 100);
+        var timeStr = firstDropped ? "" : getStringField(card, "time", "");
+        var platform = firstDropped ? null : getOptionalString(card, "platform");
 
-        // Top row: [R] badge + station name
-        drawHeader(dc, cx, (h * 16) / 100, lineCode, lineColor, stopName);
+        // Top row: [line] badge + station name (truncated cleanly for round screen)
+        drawHeader(dc, w, cx, (h * 16) / 100, lineCode, lineColor, stopName);
 
         // Direction subtitle
         dc.setColor(TEXT_MUTED, Graphics.COLOR_TRANSPARENT);
@@ -83,11 +89,11 @@ class NextTrainView extends WatchUi.View {
             }
         }
 
-        // Stop & card position dots
+        // Card position dots
         drawIndicators(dc, cx, (h * 83) / 100, lineColor);
 
-        // Subtle status line at the bottom edge (loading / cached / error)
-        drawStatusFooter(dc, cx, (h * 90) / 100);
+        // Subtle status line at the bottom edge (loading / stale / error)
+        drawStatusFooter(dc, cx, (h * 90) / 100, elapsedMin);
     }
 
     private function drawEmptyState(dc as Graphics.Dc, cx as Number, h as Number) as Void {
@@ -95,7 +101,7 @@ class NextTrainView extends WatchUi.View {
         var color = TEXT_MUTED;
 
         if (_model.isLoading) {
-            message = "Loading...";
+            message = "Fetching data...";
         } else if (_model.errorMessage != null) {
             message = _model.errorMessage as String;
             color = WARN_COLOR;
@@ -131,6 +137,7 @@ class NextTrainView extends WatchUi.View {
 
     private function drawHeader(
         dc as Graphics.Dc,
+        w as Number,
         cx as Number,
         y as Number,
         lineCode as String,
@@ -144,7 +151,13 @@ class NextTrainView extends WatchUi.View {
             badgeWidth = 30;
         }
         var gap = 10;
-        var nameWidth = dc.getTextWidthInPixels(stopName, Graphics.FONT_SMALL);
+        var maxHeaderWidth = (w * 70) / 100;
+        var maxNameWidth = maxHeaderWidth - badgeWidth - gap;
+        if (maxNameWidth < 60) {
+            maxNameWidth = 60;
+        }
+        var displayName = truncateToWidth(dc, stopName, Graphics.FONT_SMALL, maxNameWidth);
+        var nameWidth = dc.getTextWidthInPixels(displayName, Graphics.FONT_SMALL);
         var totalWidth = badgeWidth + gap + nameWidth;
         var startX = cx - (totalWidth / 2);
 
@@ -165,7 +178,7 @@ class NextTrainView extends WatchUi.View {
             startX + badgeWidth + gap,
             y,
             Graphics.FONT_SMALL,
-            stopName,
+            displayName,
             Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER
         );
     }
@@ -235,16 +248,24 @@ class NextTrainView extends WatchUi.View {
         }
     }
 
-    private function drawStatusFooter(dc as Graphics.Dc, cx as Number, y as Number) as Void {
+    private function drawStatusFooter(
+        dc as Graphics.Dc,
+        cx as Number,
+        y as Number,
+        elapsedMin as Number
+    ) as Void {
         var text = null as String?;
         var color = TEXT_MUTED;
 
         if (_model.isLoading) {
             text = "Updating...";
         } else if (_model.errorMessage != null) {
-            text = _model.isCached
-                ? ("Cached • " + (_model.errorMessage as String))
-                : (_model.errorMessage as String);
+            if (_model.isCached) {
+                var ageStr = elapsedMin == 0 ? "<1m" : (elapsedMin.toString() + "m");
+                text = (_model.errorMessage as String) + " • " + ageStr + " ago";
+            } else {
+                text = _model.errorMessage as String;
+            }
             color = WARN_COLOR;
         }
 
@@ -258,6 +279,47 @@ class NextTrainView extends WatchUi.View {
                 Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
             );
         }
+    }
+
+    private function adjustNextList(rawNext as Array, elapsedMin as Number) as Array {
+        if (elapsedMin <= 0) {
+            return rawNext;
+        }
+        var adjusted = [] as Array;
+        for (var i = 0; i < rawNext.size(); i++) {
+            var item = rawNext[i];
+            if (item instanceof Number) {
+                var rem = item - elapsedMin;
+                if (rem >= 0) {
+                    adjusted.add(rem);
+                }
+            }
+        }
+        return adjusted;
+    }
+
+    private function truncateToWidth(
+        dc as Graphics.Dc,
+        text as String,
+        font as Graphics.FontType,
+        maxWidth as Number
+    ) as String {
+        if (dc.getTextWidthInPixels(text, font) <= maxWidth) {
+            return text;
+        }
+        var ellipsis = "...";
+        var end = text.length() - 1;
+        while (end > 0) {
+            var sub = text.substring(0, end);
+            if (sub != null) {
+                var candidate = sub + ellipsis;
+                if (dc.getTextWidthInPixels(candidate, font) <= maxWidth) {
+                    return candidate;
+                }
+            }
+            end--;
+        }
+        return ellipsis;
     }
 
     private function formatTimeAndPlatform(timeStr as String, platform as String?) as String {

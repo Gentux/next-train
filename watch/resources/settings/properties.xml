@@ -1,4 +1,6 @@
 <properties>
     <property id="endpointUrl" type="string"></property>
     <property id="authToken" type="string"></property>
+    <property id="profileCode" type="string"></property>
+    <property id="showOptional" type="boolean">false</property>
 </properties>

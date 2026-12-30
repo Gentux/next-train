@@ -49,9 +49,9 @@ A lightweight Garmin Connect IQ watch app (plus a minimal mobile web view) to di
    * Optional minimal `manifest.json` + icon so it can be pinned to a smartphone home screen like a native app (PWA).
    * Useful early on to visually validate the backend JSON contract before compiling Monkey C code.
 
-## 3. JSON Data Contract (Extensible v1 → v3)
+## 3. JSON Data Contract (Extensible v1 → v4)
 
-From v1, the Edge Function response uses a generic structure of "stops" and "cards" to avoid breaking the watch or web rendering code in v2/v3.
+From v1, the Edge Function response uses a generic structure of "stops" and "cards" to avoid breaking the watch or web rendering code in v2/v3/v4.
 
 ```json
 {
@@ -66,7 +66,7 @@ From v1, the Edge Function response uses a generic structure of "stops" and "car
         {
           "title": "Bourron → Paris GdL",
           "line": "R",
-          "color": "#E473A7",
+          "color": "#FF82B4",
           "next": [18, 78],
           "time": "07:22",
           "platform": "V.A"
@@ -74,7 +74,7 @@ From v1, the Edge Function response uses a generic structure of "stops" and "car
         {
           "title": "Bourron → South",
           "line": "R",
-          "color": "#E473A7",
+          "color": "#FF82B4",
           "next": [12, 42],
           "time": "07:16",
           "platform": null
@@ -90,7 +90,7 @@ From v1, the Edge Function response uses a generic structure of "stops" and "car
         {
           "title": "GDL → South",
           "line": "R",
-          "color": "#E473A7",
+          "color": "#FF82B4",
           "next": [7, 37],
           "time": "07:11",
           "platform": "K"
@@ -101,7 +101,7 @@ From v1, the Edge Function response uses a generic structure of "stops" and "car
 }
 ```
 
-* **`color`:** Official line hex color (e.g., `#E473A7` pink/magenta for Line R) used for the line badge/accent on both watch and web screens.
+* **`color`:** Official line hex color (e.g., `#FF82B4` pink/magenta for Line R) used for the line badge/accent on both watch and web screens.
 * **`time`:** Formatted real departure clock time (`HH:MM`) for the next train.
 * **`platform`:** Platform/track label from PRIM `ArrivalPlatformName` when provided, or `null` otherwise.
 
@@ -167,6 +167,59 @@ Optimized for round 390×390 px AMOLED Garmin displays (Forerunner 165 Music `fr
 * **Scope:** Conditional secondary stops and lines (e.g., buses in Melun).
 * **Logic:** Clients optionally send `?lat=...&lon=...` to the Edge Function (or filter server-side) so secondary cards are only included when the user is in the relevant area.
 * **Behavior:** Bus cards do not clutter the screen during regular Bourron ↔ Gare de Lyon commutes.
+
+### v4 — Immutable User Profiles, Configurable Stops & Cold-Start UX
+
+* **Scope:**
+  * Replace hardcoded Line R stations with user-configurable primary and optional stops across any IDFM line (Transilien, RER, tram, bus, etc.).
+  * Provide a dedicated stop/line search endpoint for the web configurator.
+  * Eliminate stale persisted departure display on app launch (both watch and web), and handle in-session network drops safely.
+* **Profile Storage (Supabase Postgres):**
+  * Single table: `profiles (code text primary key, label text, stops jsonb not null, created_at timestamptz default now())`.
+  * **Immutable profiles (commit-like):** Profiles are never modified in place. Saving edits in `web/config.html` always generates a **new** 6-character unambiguous uppercase code (e.g., `K7M2P9`, excluding ambiguous characters such as `0`, `O`, `1`, `I`, `L`). This keeps shared links and watch configs predictable and avoids overwrite conflicts or edit tokens.
+  * RLS enabled with no anonymous policies; all reads and writes go through Edge Functions using `SUPABASE_SERVICE_ROLE_KEY`.
+  * Each entry in `stops` specifies: `id`, `name`, `monitoring_ref`, `line_ref`, `line`, `color`, `lat`, `lon`, `priority` (`"primary"` | `"optional"`), and optional `radius_m` for GPS-triggered optional stops.
+  * Hard server-side validation caps (e.g., max 8–10 stops per profile, string lengths, valid hex `color`, valid `STIF:` refs, bounded coordinates and `radius_m`).
+  * **No stop merging in v4:** Each entry in `stops` maps to its own stop entry in the response, even if two entries share the same physical station (e.g., two different lines at Gare de Lyon). Merging is deferred to v5.
+* **Backend Endpoints (Supabase Edge Functions, `verify_jwt = true`, CORS enabled):**
+  * `GET /transilien-next?profile=<code>&lat=...&lon=...&show_optional=false`
+    * When `?profile=` is omitted or empty, **falls back to the existing hardcoded default** (Bourron-Marlotte-Grez, Gare de Lyon, and contextual Melun bus 34).
+    * When `?profile=<code>` is provided, loads stops from Postgres (`400` on invalid code format, `404` if unknown).
+    * Always includes `primary` stops; includes `optional` stops only when `show_optional=true` or within `radius_m` (when `lat`/`lon` are provided).
+    * Uses a generic card builder that **groups departures by `DestinationName`** (sorted by soonest departure).
+    * Uses per-stop fault isolation so one slow/failing PRIM call does not fail the entire response.
+    * Sorts returned `stops` by Haversine distance when `lat`/`lon` are provided.
+    * Returns the existing compact `stops -> cards` JSON contract.
+  * `GET /search?q=<query>`
+    * Proxies the public **IDFM Open Data API** server-side to search stops and serving lines (returns compact matches with `name`, `monitoring_ref`, `lat`, `lon`, and available lines: `line_ref`, `line`, `color`).
+    * Avoids consuming PRIM rate limits and keeps upstream payloads compact for the client.
+  * `GET /profile?code=<code>`
+    * Returns raw profile configuration (`code`, `label`, `stops`, `created_at`) for `web/config.html`.
+  * `POST /profile`
+    * Validates the submitted configuration, generates a fresh unique 6-character code, inserts a new immutable row, and returns `{ code, label, stops, created_at }`.
+* **Web Configuration (`web/config.html`):**
+  * Zero-build vanilla HTML/CSS/JS page allowing users to load an existing profile by code (`?code=<code>`), search/add stops & lines via `GET /search`, mark each as `primary` or `optional` (with optional GPS `radius_m`), reorder/delete entries, and save as a **new immutable profile** via `POST /profile`.
+  * Displays the newly generated 6-character code with copy action and direct link (`index.html?profile=<code>`).
+* **Web Viewer (`web/index.html` / `web/app.js`):**
+  * Reads `?profile=<code>` (and optional `?show_optional=true`) from URL params; links to `config.html`.
+* **Watch Configuration (`settings.xml`):**
+  * Expose a `Profile code` string setting and an optional `Show optional stops` boolean toggle managed natively via Garmin Connect once published to the Connect IQ Store, keeping `LocalConfig.mc` as fallback for USB-sideloaded `.prg` builds.
+* **Startup & Offline Freshness UX (Watch & Web):**
+  * **Cold start:** Never display previously persisted departure data on launch. Immediately show a `"Fetching data..."` loading state. (Keeping only the last known GPS coordinates in storage is allowed for faster initial stop ordering.)
+  * **In-session refresh failure** (when live data was already fetched during the current open session):
+    * Record the local fetch timestamp (`fetched_at`) when a fetch succeeds (e.g., `Time.now().value()` on watch, `Date.now()` on web) rather than parsing ISO-8601 on the watch.
+    * If data age **≤ 10 minutes** (initial threshold — to be reassessed after real-world usage): keep displaying the in-memory departures, recompute remaining minutes locally by subtracting elapsed whole minutes, drop departures that have already passed, and clearly indicate staleness/offline status (e.g., `"Offline • 3m ago"`).
+    * If data age **> 10 minutes**: discard the stale departures and show an explicit offline/error state.
+
+### v5 — Multi-Line Stop Grouping & Polish (Draft)
+
+* **Status:** Draft / exploratory — not scheduled for implementation in v4.
+* **Candidate Scope:**
+  * **Group multiple lines by physical stop:** Merge entries sharing the same station into a single stop view with cross-line cards, without overflowing the 390×390 watch display.
+  * **Optional direction filtering / custom card labels:** Allow users to filter a stop/line entry to specific destination(s) or override the displayed title (similar to v1's focused cards).
+  * **Lightweight delay / cancellation / disruption status:** Surface optional delay minutes, cancelled state, or short traffic alerts from PRIM when available.
+  * **Watch quick-access & polish:** Explore a Connect IQ `GlanceView`, stop-level pagination indicator alongside card dots, and station-name truncation for long stop names.
+  * **Default profile migration:** Replace the hardcoded fallback in `transilien-next` with a seeded default profile in Postgres once v4 is stable.
 
 ## 6. Out of Scope (v1)
 

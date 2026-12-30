@@ -1,0 +1,29 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Supabase local files
+supabase/.branches/
+supabase/.temp/
+
+# Garmin Connect IQ build artifacts and signing keys
+*.prg
+*.iq
+*.der
+*.debug.xml
+watch/bin/
+bin/
+
+# Netlify local files
+.netlify/
+
+# Node / misc
+node_modules/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

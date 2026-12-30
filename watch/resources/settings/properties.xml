@@ -1,0 +1,4 @@
+<properties>
+    <property id="endpointUrl" type="string"></property>
+    <property id="authToken" type="string"></property>
+</properties>

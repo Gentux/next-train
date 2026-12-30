@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>next-train — Line R</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="header">
+        <div class="title-group">
+          <span class="line-badge" style="--line-color: #E473A7">R</span>
+          <h1>next-train</h1>
+        </div>
+        <button id="refresh-btn" class="refresh-btn" type="button">Refresh</button>
+      </header>
+
+      <p id="status" class="status" role="status">
+        Edge Function endpoint not configured yet.
+      </p>
+
+      <section id="stops" class="stops" aria-live="polite"></section>
+    </main>
+
+    <script src="app.js" defer></script>
+  </body>
+</html>

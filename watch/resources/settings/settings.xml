@@ -1,0 +1,8 @@
+<settings>
+    <setting propertyKey="@Properties.endpointUrl" title="@Strings.EndpointUrlLabel">
+        <settingConfig type="alphaNumeric"/>
+    </setting>
+    <setting propertyKey="@Properties.authToken" title="@Strings.AuthTokenLabel">
+        <settingConfig type="alphaNumeric"/>
+    </setting>
+</settings>

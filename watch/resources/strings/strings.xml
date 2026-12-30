@@ -1,0 +1,5 @@
+<strings>
+    <string id="AppName">Next Train</string>
+    <string id="EndpointUrlLabel">Edge Function URL</string>
+    <string id="AuthTokenLabel">Auth Token (optional)</string>
+</strings>

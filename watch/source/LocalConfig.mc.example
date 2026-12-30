@@ -1,0 +1,6 @@
+// Copy this file to LocalConfig.mc (gitignored) and paste your Supabase anon JWT.
+// Never commit LocalConfig.mc, service_role keys, or PRIM_API_KEY.
+module LocalConfig {
+    const ENDPOINT_URL = "https://epxoxcwmmijclusuwsvz.supabase.co/functions/v1/transilien-next";
+    const AUTH_TOKEN = "";
+}

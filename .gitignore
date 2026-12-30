@@ -13,6 +13,7 @@ supabase/.temp/
 *.der
 *.debug.xml
 watch/bin/
+watch/source/LocalConfig.mc
 bin/
 
 # Netlify local files

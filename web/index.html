@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0c0d10" />
-    <title>next-train — Line R</title>
+    <title>next-train</title>
     <link rel="manifest" href="manifest.json" />
     <link rel="icon" href="icon-192.png" type="image/png" />
     <link rel="apple-touch-icon" href="icon-192.png" />
@@ -14,13 +14,24 @@
     <main class="app">
       <header class="header">
         <div class="title-group">
-          <span class="line-badge" style="--line-color: #FF82B4">R</span>
+          <span class="brand-dot" aria-hidden="true"></span>
           <h1>next-train</h1>
         </div>
-        <button id="refresh-btn" class="refresh-btn" type="button">Refresh</button>
+        <div class="header-actions">
+          <a id="config-link" class="nav-btn" href="config.html">Config</a>
+          <button id="refresh-btn" class="refresh-btn" type="button">Refresh</button>
+        </div>
       </header>
 
-      <p id="status" class="status" role="status">Loading...</p>
+      <div class="subbar">
+        <p id="status" class="status" role="status">Fetching data...</p>
+        <label class="toggle-label">
+          <input id="optional-toggle" type="checkbox" />
+          <span>Optional</span>
+        </label>
+      </div>
+
+      <p id="profile-pill" class="profile-pill" hidden></p>
 
       <section id="stops" class="stops" aria-live="polite"></section>
     </main>

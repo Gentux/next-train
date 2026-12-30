@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0c0d10" />
+    <title>Configure — next-train</title>
+    <link rel="manifest" href="manifest.json" />
+    <link rel="icon" href="icon-192.png" type="image/png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="header">
+        <div class="title-group">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <h1>Profile config</h1>
+        </div>
+        <div class="header-actions">
+          <a id="back-link" class="nav-btn" href="index.html">Back</a>
+        </div>
+      </header>
+
+      <section class="panel">
+        <h2 class="panel-title">Load existing profile</h2>
+        <div class="input-row">
+          <input
+            id="load-code-input"
+            class="text-input code-input"
+            type="text"
+            maxlength="6"
+            placeholder="K7M2P9"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button id="load-btn" class="refresh-btn" type="button">Load</button>
+        </div>
+        <p id="load-status" class="helper-text" role="status"></p>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel-title">Add stop &amp; line</h2>
+        <div class="input-row">
+          <input
+            id="search-input"
+            class="text-input"
+            type="search"
+            placeholder="Search station or stop (e.g. Gare de Lyon)"
+            autocomplete="off"
+          />
+          <button id="search-btn" class="refresh-btn" type="button">Search</button>
+        </div>
+        <p id="search-status" class="helper-text" role="status"></p>
+        <div id="search-results" class="search-results"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header-row">
+          <h2 class="panel-title">Stops (<span id="stops-count">0</span>/8)</h2>
+        </div>
+        <label class="field-label" for="profile-label-input">Profile label (optional)</label>
+        <input
+          id="profile-label-input"
+          class="text-input"
+          type="text"
+          maxlength="60"
+          placeholder="Daily commute"
+        />
+        <div id="selected-stops" class="selected-stops"></div>
+        <button id="save-btn" class="primary-btn" type="button" disabled>
+          Save as new profile
+        </button>
+        <p class="helper-text">
+          Profiles are immutable: saving always generates a new 6-character code.
+        </p>
+        <p id="save-status" class="helper-text" role="status"></p>
+      </section>
+
+      <section id="saved-banner" class="panel saved-banner" hidden>
+        <h2 class="panel-title">Profile saved</h2>
+        <div class="saved-code-row">
+          <code id="saved-code" class="saved-code"></code>
+          <button id="copy-code-btn" class="refresh-btn" type="button">Copy code</button>
+          <button id="copy-url-btn" class="refresh-btn" type="button">Copy URL</button>
+        </div>
+        <p class="helper-text">
+          <a id="open-profile-link" class="inline-link" href="index.html">Open departures →</a>
+        </p>
+      </section>
+    </main>
+
+    <script src="config.js" defer></script>
+  </body>
+</html>

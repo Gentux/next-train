@@ -1,7 +1,7 @@
 {
-  "name": "next-train — Line R",
+  "name": "next-train",
   "short_name": "Next Train",
-  "description": "Next two Transilien Line R departures at a glance.",
+  "description": "Next two Île-de-France transit departures at a glance.",
   "start_url": ".",
   "display": "standalone",
   "background_color": "#0c0d10",

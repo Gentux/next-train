@@ -186,12 +186,13 @@ Optimized for round 390×390 px AMOLED Garmin displays (Forerunner 165 Music `fr
     * When `?profile=` is omitted or empty, **falls back to the existing hardcoded default** (Bourron-Marlotte-Grez, Gare de Lyon, and contextual Melun bus 34).
     * When `?profile=<code>` is provided, loads stops from Postgres (`400` on invalid code format, `404` if unknown).
     * Always includes `primary` stops; includes `optional` stops only when `show_optional=true` or within `radius_m` (when `lat`/`lon` are provided).
-    * Uses a generic card builder that **groups departures by `DestinationName`** (sorted by soonest departure).
+    * Uses a generic card builder that **groups departures by `DestinationName`** (sorted by soonest departure), **caps cards per stop** (e.g., 4–6 soonest destinations) to keep the BLE watch payload compact on busy hubs, and uses the `"<stop.name> → <destination>"` title format (relied upon by the watch to extract direction).
     * Uses per-stop fault isolation so one slow/failing PRIM call does not fail the entire response.
     * Sorts returned `stops` by Haversine distance when `lat`/`lon` are provided.
     * Returns the existing compact `stops -> cards` JSON contract.
   * `GET /search?q=<query>`
     * Proxies the public **IDFM Open Data API** server-side to search stops and serving lines (returns compact matches with `name`, `monitoring_ref`, `lat`, `lon`, and available lines: `line_ref`, `line`, `color`).
+    * Maps IDFM Open Data identifiers (`IDFM:...`) to PRIM `stop-monitoring` `STIF:` refs (`STIF:StopArea:SP:<id>:`, `STIF:Line::<code>:`, and `STIF:StopPoint:Q:<id>:` where required for specific bus stops). This mapping must be verified live against PRIM `stop-monitoring` across rail (Transilien, RER/Metro) and bus stops before finalizing `/search`.
     * Avoids consuming PRIM rate limits and keeps upstream payloads compact for the client.
   * `GET /profile?code=<code>`
     * Returns raw profile configuration (`code`, `label`, `stops`, `created_at`) for `web/config.html`.
@@ -202,10 +203,12 @@ Optimized for round 390×390 px AMOLED Garmin displays (Forerunner 165 Music `fr
   * Displays the newly generated 6-character code with copy action and direct link (`index.html?profile=<code>`).
 * **Web Viewer (`web/index.html` / `web/app.js`):**
   * Reads `?profile=<code>` (and optional `?show_optional=true`) from URL params; links to `config.html`.
+  * **PWA persistence:** Because `web/manifest.json` uses `"start_url": "."`, home-screen PWAs may drop URL query parameters on launch. Persist only the active `profile` code (and `show_optional` toggle) in `localStorage` — **never** departure data — and fall back to it when `?profile=` is absent from the URL (URL query params still take precedence).
 * **Watch Configuration (`settings.xml`):**
   * Expose a `Profile code` string setting and an optional `Show optional stops` boolean toggle managed natively via Garmin Connect once published to the Connect IQ Store, keeping `LocalConfig.mc` as fallback for USB-sideloaded `.prg` builds.
+  * Truncate overly long stop names and destination labels on the 390×390 round display so arbitrary IDFM names do not clip.
 * **Startup & Offline Freshness UX (Watch & Web):**
-  * **Cold start:** Never display previously persisted departure data on launch. Immediately show a `"Fetching data..."` loading state. (Keeping only the last known GPS coordinates in storage is allowed for faster initial stop ordering.)
+  * **Cold start:** Never display previously persisted departure data on launch. Immediately show a `"Fetching data..."` loading state. (Persisting non-departure state — such as last known GPS coordinates, and on web the active profile code / `show_optional` flag — is allowed.)
   * **In-session refresh failure** (when live data was already fetched during the current open session):
     * Record the local fetch timestamp (`fetched_at`) when a fetch succeeds (e.g., `Time.now().value()` on watch, `Date.now()` on web) rather than parsing ISO-8601 on the watch.
     * If data age **≤ 10 minutes** (initial threshold — to be reassessed after real-world usage): keep displaying the in-memory departures, recompute remaining minutes locally by subtracting elapsed whole minutes, drop departures that have already passed, and clearly indicate staleness/offline status (e.g., `"Offline • 3m ago"`).

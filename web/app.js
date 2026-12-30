@@ -3,7 +3,9 @@
 const API_URL = "https://epxoxcwmmijclusuwsvz.supabase.co/functions/v1/transilien-next";
 const API_TOKEN = "sb_publishable_xKW8GV5v8G2zMDA7olTZQQ_ZppnxOkV";
 const CACHE_KEY = "next-train:last-payload";
+const POSITION_CACHE_KEY = "next-train:last-position";
 const AUTO_REFRESH_MS = 45_000;
+const EARTH_RADIUS_KM = 6371;
 
 const statusEl = document.getElementById("status");
 const stopsEl = document.getElementById("stops");
@@ -11,6 +13,8 @@ const refreshBtn = document.getElementById("refresh-btn");
 
 let hasRenderedData = false;
 let isFetching = false;
+let lastData = null;
+let lastPosition = loadPosition();
 
 function setStatus(message, isError = false) {
   statusEl.textContent = message;
@@ -81,10 +85,73 @@ function renderCard(card) {
   return article;
 }
 
+function loadPosition() {
+  try {
+    const raw = localStorage.getItem(POSITION_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.lat === "number" &&
+      typeof parsed.lon === "number"
+    ) {
+      return { lat: parsed.lat, lon: parsed.lon };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function savePosition(position) {
+  try {
+    localStorage.setItem(POSITION_CACHE_KEY, JSON.stringify(position));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+function toRadians(deg) {
+  return (deg * Math.PI) / 180;
+}
+
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const dLat = toRadians(lat2 - lat1);
+  const dLon = toRadians(lon2 - lon1);
+  const rLat1 = toRadians(lat1);
+  const rLat2 = toRadians(lat2);
+  const sinLat = Math.sin(dLat / 2);
+  const sinLon = Math.sin(dLon / 2);
+  const a = Math.min(
+    1,
+    sinLat * sinLat + Math.cos(rLat1) * Math.cos(rLat2) * sinLon * sinLon,
+  );
+  return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function sortStopsByDistance(stops, position) {
+  if (!position || !Array.isArray(stops) || stops.length <= 1) {
+    return stops || [];
+  }
+  return [...stops].sort((a, b) => {
+    const distA =
+      typeof a.lat === "number" && typeof a.lon === "number"
+        ? haversineKm(position.lat, position.lon, a.lat, a.lon)
+        : Number.POSITIVE_INFINITY;
+    const distB =
+      typeof b.lat === "number" && typeof b.lon === "number"
+        ? haversineKm(position.lat, position.lon, b.lat, b.lon)
+        : Number.POSITIVE_INFINITY;
+    return distA - distB;
+  });
+}
+
 function renderStops(data) {
+  lastData = data;
   stopsEl.replaceChildren();
 
-  for (const stop of data.stops || []) {
+  const orderedStops = sortStopsByDistance(data.stops || [], lastPosition);
+  for (const stop of orderedStops) {
     const section = document.createElement("section");
 
     const heading = document.createElement("h2");
@@ -101,7 +168,42 @@ function renderStops(data) {
     stopsEl.append(section);
   }
 
-  hasRenderedData = (data.stops || []).length > 0;
+  hasRenderedData = orderedStops.length > 0;
+}
+
+function requestLocation() {
+  if (!navigator.geolocation) return;
+
+  navigator.geolocation.getCurrentPosition(
+    (geo) => {
+      const nextPos = {
+        lat: geo.coords.latitude,
+        lon: geo.coords.longitude,
+      };
+      const prevFirstId =
+        lastData && Array.isArray(lastData.stops)
+          ? sortStopsByDistance(lastData.stops, lastPosition)[0]?.id
+          : null;
+
+      lastPosition = nextPos;
+      savePosition(nextPos);
+
+      if (lastData && Array.isArray(lastData.stops)) {
+        const nextFirstId = sortStopsByDistance(lastData.stops, lastPosition)[0]?.id;
+        if (nextFirstId !== prevFirstId) {
+          renderStops(lastData);
+        }
+      }
+    },
+    () => {
+      // Silent fallback to cached position or default stop order.
+    },
+    {
+      enableHighAccuracy: false,
+      timeout: 5_000,
+      maximumAge: 5 * 60_000,
+    },
+  );
 }
 
 async function fetchDepartures() {
@@ -164,4 +266,5 @@ if (cached) {
   setStatus(cachedAt ? `Cached from ${cachedAt}` : "Cached");
 }
 
+requestLocation();
 fetchDepartures();

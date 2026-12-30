@@ -409,3 +409,9 @@ s3_secret_key = "env(S3_SECRET_KEY)"
 
 [functions.transilien-next]
 verify_jwt = true
+
+[functions.profile]
+verify_jwt = true
+
+[functions.search]
+verify_jwt = true

@@ -1,17 +1,23 @@
 import {
+  buildGenericStopCards,
   buildNextTrainResponse,
+  extractDepartures,
   GDL_STOP_REF,
+  handleTransilienNextRequest,
   isNearMelun,
   LINE_34_COLOR,
   LINE_34_REF,
   LINE_R_REF,
+  MAX_CARDS_PER_STOP,
   MELUN_LAT,
   MELUN_LON,
   MONTARGIS_DEST_REF,
   normalizePlatform,
   parseCoordinates,
   type PrimStopMonitoringPayload,
+  selectProfileStops,
 } from "./index.ts";
+import type { ProfileRecord, ProfileStore } from "../_shared/profiles.ts";
 
 function assertEquals<T>(actual: T, expected: T, label: string): void {
   const actualJson = JSON.stringify(actual);
@@ -267,4 +273,139 @@ Deno.test("buildNextTrainResponse includes Melun bus 34 departures only when pay
       platform: null,
     },
   ], "melun bus 34 departures only");
+});
+
+Deno.test("buildGenericStopCards groups by DestinationName, sorts soonest, and caps cards", () => {
+  const now = new Date("2026-12-30T10:00:00.000Z");
+  const visits = [];
+  for (let i = 0; i < 8; i++) {
+    visits.push(makeVisit({
+      line: "STIF:Line::C01728:",
+      destRef: `STIF:StopArea:SP:${i}:`,
+      destName: `Dest ${i}`,
+      expectedDep: new Date(now.getTime() + (8 - i) * 60_000).toISOString(),
+    }));
+  }
+  const departures = extractDepartures(
+    { Siri: { ServiceDelivery: { StopMonitoringDelivery: [{ MonitoredStopVisit: visits }] } } },
+    now,
+    "STIF:Line::C01728:",
+  );
+  const cards = buildGenericStopCards("Gare de Lyon", departures, now, "D", "#00643C");
+  assertEquals(cards.length, MAX_CARDS_PER_STOP, "capped at MAX_CARDS_PER_STOP");
+  assertEquals(cards[0].title, "Gare de Lyon → Dest 7", "soonest destination first");
+  assertEquals(cards[0].next, [1], "remaining minutes computed");
+});
+
+Deno.test("selectProfileStops and handleTransilienNextRequest support profile filtering, GPS sort, and fault isolation", async () => {
+  const now = new Date("2026-12-30T10:00:00.000Z");
+  const profile: ProfileRecord = {
+    code: "K7M2P9",
+    label: "Test",
+    created_at: "2026-12-30T09:00:00.000Z",
+    stops: [
+      {
+        id: "far-primary",
+        name: "Gare de Lyon",
+        monitoring_ref: GDL_STOP_REF,
+        line_ref: LINE_R_REF,
+        line: "R",
+        color: "#FF82B4",
+        lat: 48.8448,
+        lon: 2.3735,
+        priority: "primary",
+      },
+      {
+        id: "near-optional",
+        name: "Melun",
+        monitoring_ref: "STIF:StopArea:SP:426229:",
+        line_ref: LINE_34_REF,
+        line: "34",
+        color: LINE_34_COLOR,
+        lat: MELUN_LAT,
+        lon: MELUN_LON,
+        priority: "optional",
+        radius_m: 5000,
+      },
+      {
+        id: "toggle-only-optional",
+        name: "Broken Stop",
+        monitoring_ref: "STIF:StopArea:SP:999999:",
+        line_ref: LINE_R_REF,
+        line: "R",
+        color: "#FF82B4",
+        lat: 48.9,
+        lon: 2.5,
+        priority: "optional",
+      },
+    ],
+  };
+
+  assertEquals(selectProfileStops(profile.stops, null, false).length, 1, "primary only without coords");
+  assertEquals(
+    selectProfileStops(profile.stops, { lat: MELUN_LAT, lon: MELUN_LON }, false).length,
+    2,
+    "includes optional inside radius_m",
+  );
+  assertEquals(
+    selectProfileStops(profile.stops, null, true).length,
+    3,
+    "show_optional includes all optional stops",
+  );
+
+  const store: ProfileStore = {
+    getByCode: (code) => Promise.resolve(code === "K7M2P9" ? profile : null),
+    insert: () => Promise.reject(new Error("not used")),
+  };
+
+  const res = await handleTransilienNextRequest(
+    new Request(
+      `https://example.com/transilien-next?profile=k7m2p9&lat=${MELUN_LAT}&lon=${MELUN_LON}&show_optional=true`,
+    ),
+    {
+      primApiKey: "test-key",
+      profileStore: store,
+      now: () => now,
+      fetchStop: (stopRef, lineRef) => {
+        if (stopRef === "STIF:StopArea:SP:999999:") {
+          return Promise.reject(new Error("PRIM 500"));
+        }
+        return Promise.resolve({
+          Siri: {
+            ServiceDelivery: {
+              StopMonitoringDelivery: [{
+                MonitoredStopVisit: [
+                  makeVisit({
+                    line: lineRef,
+                    destRef: "STIF:StopArea:SP:1:",
+                    destName: stopRef === GDL_STOP_REF ? "Montargis" : "Place Verdun",
+                    expectedDep: "2026-12-30T10:15:00.000Z",
+                  }),
+                ],
+              }],
+            },
+          },
+        });
+      },
+    },
+  );
+
+  assertEquals(res.status, 200, "partial stop failure still returns 200");
+  const body = await res.json() as { stops: Array<{ id: string; cards: Array<{ title: string }> }> };
+  assertEquals(body.stops.length, 2, "failed stop omitted");
+  assertEquals(body.stops[0].id, "near-optional", "nearest stop sorted first");
+  assertEquals(body.stops[0].cards[0].title, "Melun → Place Verdun", "generic title format");
+  assertEquals(body.stops[1].id, "far-primary", "farther stop second");
+
+  const badRes = await handleTransilienNextRequest(
+    new Request("https://example.com/transilien-next?profile=invalid!"),
+    { primApiKey: "test-key", profileStore: store, now: () => now },
+  );
+  assertEquals(badRes.status, 400, "invalid profile code returns 400");
+
+  const notFoundRes = await handleTransilienNextRequest(
+    new Request("https://example.com/transilien-next?profile=W3N8R4"),
+    { primApiKey: "test-key", profileStore: store, now: () => now },
+  );
+  assertEquals(notFoundRes.status, 404, "unknown profile returns 404");
 });

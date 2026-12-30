@@ -1,6 +1,17 @@
 // Supabase Edge Function: transilien-next
-// Queries the PRIM API (stop-monitoring) and returns a compact v1-v3 JSON payload.
+// Queries the PRIM API (stop-monitoring) and returns a compact v1-v4 JSON payload.
 // Contract source of truth: SPEC.md
+
+import { type Coordinates, haversineKm, parseCoordinates } from "../_shared/geo.ts";
+import { jsonResponse, optionsResponse } from "../_shared/http.ts";
+import {
+  createSupabaseProfileStore,
+  normalizeProfileCode,
+  type ProfileStopConfig,
+  type ProfileStore,
+} from "../_shared/profiles.ts";
+
+export { type Coordinates, haversineKm, parseCoordinates };
 
 export interface DepartureCard {
   title: string;
@@ -22,11 +33,6 @@ export interface StopSchedule {
 export interface NextTrainResponse {
   updated_at: string;
   stops: StopSchedule[];
-}
-
-export interface Coordinates {
-  lat: number;
-  lon: number;
 }
 
 export interface PrimStopMonitoringPayload {
@@ -62,6 +68,8 @@ interface ParsedDeparture {
 
 export const PRIM_ENDPOINT =
   "https://prim.iledefrance-mobilites.fr/marketplace/stop-monitoring";
+export const PRIM_TIMEOUT_MS = 5_500;
+export const MAX_CARDS_PER_STOP = 6;
 
 export const LINE_R_REF = "STIF:Line::C01731:";
 export const LINE_R_CODE = "R";
@@ -81,74 +89,12 @@ export const MELUN_LON = 2.6558;
 export const MELUN_RADIUS_KM = 5;
 const CHATEAU_LANDON_DEST_REF = "STIF:StopPoint:Q:34048:";
 
-const EARTH_RADIUS_KM = 6371;
-
 const PARIS_TIME_FORMATTER = new Intl.DateTimeFormat("fr-FR", {
   timeZone: "Europe/Paris",
   hour: "2-digit",
   minute: "2-digit",
   hour12: false,
 });
-
-const CORS_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
-};
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      ...CORS_HEADERS,
-      "Content-Type": "application/json; charset=utf-8",
-    },
-  });
-}
-
-function toRadians(deg: number): number {
-  return (deg * Math.PI) / 180;
-}
-
-export function haversineKm(
-  lat1: number,
-  lon1: number,
-  lat2: number,
-  lon2: number,
-): number {
-  const dLat = toRadians(lat2 - lat1);
-  const dLon = toRadians(lon2 - lon1);
-  const rLat1 = toRadians(lat1);
-  const rLat2 = toRadians(lat2);
-  const sinLat = Math.sin(dLat / 2);
-  const sinLon = Math.sin(dLon / 2);
-  const a = Math.min(
-    1,
-    sinLat * sinLat + Math.cos(rLat1) * Math.cos(rLat2) * sinLon * sinLon,
-  );
-  return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-export function parseCoordinates(url: URL): Coordinates | null {
-  const rawLat = url.searchParams.get("lat");
-  const rawLon = url.searchParams.get("lon");
-  if (!rawLat || !rawLon) {
-    return null;
-  }
-  const lat = Number(rawLat);
-  const lon = Number(rawLon);
-  if (
-    !Number.isFinite(lat) ||
-    !Number.isFinite(lon) ||
-    lat < -90 ||
-    lat > 90 ||
-    lon < -180 ||
-    lon > 180
-  ) {
-    return null;
-  }
-  return { lat, lon };
-}
 
 export function isNearMelun(coords: Coordinates): boolean {
   return haversineKm(coords.lat, coords.lon, MELUN_LAT, MELUN_LON) <= MELUN_RADIUS_KM;
@@ -238,6 +184,68 @@ function buildCard(
     time: first ? formatParisTime(first.depDate) : "",
     platform: first ? first.platform : null,
   };
+}
+
+export function buildGenericStopCards(
+  stopName: string,
+  departures: ParsedDeparture[],
+  now: Date,
+  line: string,
+  color: string,
+  maxCards: number = MAX_CARDS_PER_STOP,
+): DepartureCard[] {
+  if (departures.length === 0) {
+    return [buildCard(`${stopName} → No departures`, [], now, line, color)];
+  }
+
+  const groups = new Map<string, ParsedDeparture[]>();
+  for (const dep of departures) {
+    const label = dep.destName || "Other";
+    const group = groups.get(label) ?? [];
+    group.push(dep);
+    groups.set(label, group);
+  }
+
+  const sortedGroups = [...groups.entries()]
+    .sort(([, a], [, b]) => a[0].depDate.getTime() - b[0].depDate.getTime())
+    .slice(0, maxCards);
+
+  return sortedGroups.map(([destName, deps]) =>
+    buildCard(`${stopName} → ${destName}`, deps, now, line, color)
+  );
+}
+
+export function selectProfileStops(
+  stops: ProfileStopConfig[],
+  coords: Coordinates | null,
+  showOptional: boolean,
+): ProfileStopConfig[] {
+  return stops.filter((stop) => {
+    if (stop.priority === "primary") {
+      return true;
+    }
+    if (showOptional) {
+      return true;
+    }
+    if (coords !== null && typeof stop.radius_m === "number") {
+      return haversineKm(coords.lat, coords.lon, stop.lat, stop.lon) * 1000 <= stop.radius_m;
+    }
+    return false;
+  });
+}
+
+export function sortStopsByDistance<T extends { lat: number; lon: number }>(
+  stops: T[],
+  coords: Coordinates | null,
+): T[] {
+  if (!coords || stops.length <= 1) {
+    return stops;
+  }
+  return [...stops].sort(
+    (a, b) =>
+      haversineKm(coords.lat, coords.lon, a.lat, a.lon) -
+      haversineKm(coords.lat, coords.lon, b.lat, b.lon),
+  );
 }
 
 function isMontargis(departure: ParsedDeparture): boolean {
@@ -385,7 +393,7 @@ async function fetchStopMonitoring(
       apikey: apiKey,
       Accept: "application/json",
     },
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(PRIM_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -395,46 +403,147 @@ async function fetchStopMonitoring(
   return await response.json() as PrimStopMonitoringPayload;
 }
 
-if (import.meta.main) {
-  Deno.serve(async (req: Request): Promise<Response> => {
-    if (req.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+export interface TransilienNextDeps {
+  primApiKey?: string;
+  profileStore?: ProfileStore | null;
+  fetchStop?: typeof fetchStopMonitoring;
+  now?: () => Date;
+}
+
+function parseShowOptional(url: URL): boolean {
+  const raw = url.searchParams.get("show_optional")?.trim().toLowerCase();
+  return raw === "true" || raw === "1";
+}
+
+export async function handleTransilienNextRequest(
+  req: Request,
+  deps: TransilienNextDeps = {},
+): Promise<Response> {
+  if (req.method === "OPTIONS") {
+    return optionsResponse();
+  }
+
+  if (req.method !== "GET") {
+    return jsonResponse({ error: "Method not allowed" }, 405);
+  }
+
+  const primApiKey = deps.primApiKey;
+  if (!primApiKey) {
+    return jsonResponse({ error: "PRIM_API_KEY is not configured" }, 500);
+  }
+
+  const url = new URL(req.url);
+  const coords = parseCoordinates(url);
+  const showOptional = parseShowOptional(url);
+  const rawProfile = url.searchParams.get("profile")?.trim() ?? "";
+  const fetchStop = deps.fetchStop ?? fetchStopMonitoring;
+  const now = (deps.now ?? (() => new Date()))();
+
+  if (rawProfile.length > 0) {
+    const profileCode = normalizeProfileCode(rawProfile);
+    if (!profileCode) {
+      return jsonResponse({ error: "Invalid profile code" }, 400);
     }
 
-    if (req.method !== "GET") {
-      return jsonResponse({ error: "Method not allowed" }, 405);
+    const store = deps.profileStore;
+    if (!store) {
+      return jsonResponse({ error: "Profile storage is not configured" }, 500);
     }
 
-    const primApiKey = Deno.env.get("PRIM_API_KEY");
-    if (!primApiKey) {
-      return jsonResponse({ error: "PRIM_API_KEY is not configured" }, 500);
-    }
-
-    const coords = parseCoordinates(new URL(req.url));
-    const includeMelun = coords !== null && isNearMelun(coords);
-
+    let profile;
     try {
-      const melunPromise = includeMelun
-        ? fetchStopMonitoring(MELUN_STOP_REF, LINE_34_REF, primApiKey).catch((error) => {
-          const message = error instanceof Error ? error.message : "Melun PRIM error";
-          console.warn("transilien-next secondary stop error:", message);
-          return null;
-        })
-        : Promise.resolve(null);
-
-      const [bourronPayload, gdlPayload, melunPayload] = await Promise.all([
-        fetchStopMonitoring(BOURRON_STOP_REF, LINE_R_REF, primApiKey),
-        fetchStopMonitoring(GDL_STOP_REF, LINE_R_REF, primApiKey),
-        melunPromise,
-      ]);
-
-      return jsonResponse(
-        buildNextTrainResponse(bourronPayload, gdlPayload, new Date(), melunPayload),
-      );
+      profile = await store.getByCode(profileCode);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Upstream PRIM error";
-      console.error("transilien-next error:", message);
+      const message = error instanceof Error ? error.message : "Database error";
+      console.error("transilien-next profile lookup error:", message);
+      return jsonResponse({ error: "Failed to load profile" }, 502);
+    }
+
+    if (!profile) {
+      return jsonResponse({ error: "Profile not found" }, 404);
+    }
+
+    const eligible = selectProfileStops(profile.stops, coords, showOptional);
+    if (eligible.length === 0) {
+      return jsonResponse({ updated_at: now.toISOString(), stops: [] });
+    }
+
+    const settled = await Promise.allSettled(
+      eligible.map(async (stop): Promise<StopSchedule> => {
+        const payload = await fetchStop(stop.monitoring_ref, stop.line_ref, primApiKey);
+        const departures = extractDepartures(payload, now, stop.line_ref);
+        return {
+          id: stop.id,
+          name: stop.name,
+          lat: stop.lat,
+          lon: stop.lon,
+          cards: buildGenericStopCards(stop.name, departures, now, stop.line, stop.color),
+        };
+      }),
+    );
+
+    const stops: StopSchedule[] = [];
+    for (let i = 0; i < settled.length; i++) {
+      const result = settled[i];
+      if (result.status === "fulfilled") {
+        stops.push(result.value);
+      } else {
+        const reason = result.reason instanceof Error ? result.reason.message : "PRIM error";
+        console.warn(`transilien-next stop ${eligible[i].id} error:`, reason);
+      }
+    }
+
+    if (stops.length === 0) {
       return jsonResponse({ error: "Failed to fetch departures" }, 502);
     }
+
+    return jsonResponse({
+      updated_at: now.toISOString(),
+      stops: sortStopsByDistance(stops, coords),
+    });
+  }
+
+  // Hardcoded default fallback when ?profile= is omitted.
+  const includeMelun = showOptional || (coords !== null && isNearMelun(coords));
+
+  try {
+    const melunPromise = includeMelun
+      ? fetchStop(MELUN_STOP_REF, LINE_34_REF, primApiKey).catch((error) => {
+        const message = error instanceof Error ? error.message : "Melun PRIM error";
+        console.warn("transilien-next secondary stop error:", message);
+        return null;
+      })
+      : Promise.resolve(null);
+
+    const [bourronPayload, gdlPayload, melunPayload] = await Promise.all([
+      fetchStop(BOURRON_STOP_REF, LINE_R_REF, primApiKey),
+      fetchStop(GDL_STOP_REF, LINE_R_REF, primApiKey),
+      melunPromise,
+    ]);
+
+    const response = buildNextTrainResponse(bourronPayload, gdlPayload, now, melunPayload);
+    return jsonResponse({
+      ...response,
+      stops: sortStopsByDistance(response.stops, coords),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Upstream PRIM error";
+    console.error("transilien-next error:", message);
+    return jsonResponse({ error: "Failed to fetch departures" }, 502);
+  }
+}
+
+if (import.meta.main) {
+  Deno.serve(async (req: Request): Promise<Response> => {
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    const profileStore = supabaseUrl && serviceRoleKey
+      ? createSupabaseProfileStore(supabaseUrl, serviceRoleKey)
+      : null;
+
+    return await handleTransilienNextRequest(req, {
+      primApiKey: Deno.env.get("PRIM_API_KEY"),
+      profileStore,
+    });
   });
 }

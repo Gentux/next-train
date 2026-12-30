@@ -1,6 +1,7 @@
 import Toybox.Application;
 import Toybox.Communications;
 import Toybox.Lang;
+import Toybox.Position;
 import Toybox.WatchUi;
 
 class NextTrainApp extends Application.AppBase {
@@ -15,9 +16,56 @@ class NextTrainApp extends Application.AppBase {
         return _model;
     }
 
+    function onStop(state as Dictionary?) as Void {
+        try {
+            Position.enableLocationEvents(Position.LOCATION_DISABLE, null);
+        } catch (ex) {
+            // Safe ignore if positioning was never enabled.
+        }
+    }
+
     function getInitialView() as [WatchUi.Views] or [WatchUi.Views, WatchUi.InputDelegates] {
+        initPosition();
         fetchDepartures();
         return [new NextTrainView(_model), new NextTrainDelegate(self)];
+    }
+
+    private function initPosition() as Void {
+        var needsOneShot = true;
+
+        try {
+            var info = Position.getInfo();
+            var pos = info.position;
+            if (pos != null && info.accuracy != Position.QUALITY_NOT_AVAILABLE) {
+                var coords = pos.toDegrees();
+                _model.setPosition(coords[0], coords[1], true);
+                if (info.accuracy != Position.QUALITY_LAST_KNOWN) {
+                    needsOneShot = false;
+                }
+            }
+        } catch (ex) {
+            // Keep cached/default station if Position.getInfo fails.
+        }
+
+        if (needsOneShot) {
+            try {
+                Position.enableLocationEvents(Position.LOCATION_ONE_SHOT, method(:onPosition));
+            } catch (ex) {
+                // Non-fatal: continue with cached/default station order.
+            }
+        }
+    }
+
+    function onPosition(info as Position.Info) as Void {
+        var pos = info.position;
+        if (pos == null || info.accuracy == Position.QUALITY_NOT_AVAILABLE) {
+            return;
+        }
+
+        var coords = pos.toDegrees();
+        if (_model.setPosition(coords[0], coords[1], true)) {
+            WatchUi.requestUpdate();
+        }
     }
 
     function fetchDepartures() as Void {

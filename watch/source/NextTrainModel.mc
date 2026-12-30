@@ -1,8 +1,11 @@
 import Toybox.Application;
 import Toybox.Lang;
+import Toybox.Math;
 
 class NextTrainModel {
     private const STORAGE_KEY = "last_payload";
+    private const LAST_POS_KEY = "last_position";
+    private const EARTH_RADIUS_KM = 6371.0d;
     const DEFAULT_LINE_COLOR = 0xFF82B4;
 
     var stops as Array;
@@ -12,6 +15,10 @@ class NextTrainModel {
     var isLoading as Boolean;
     var isCached as Boolean;
     var errorMessage as String?;
+    var userSelectedStop as Boolean;
+
+    private var _lastLat as Double?;
+    private var _lastLon as Double?;
 
     function initialize() {
         stops = [] as Array;
@@ -21,6 +28,10 @@ class NextTrainModel {
         isLoading = false;
         isCached = false;
         errorMessage = null;
+        userSelectedStop = false;
+        _lastLat = null;
+        _lastLon = null;
+        loadLastPosition();
         loadCache();
     }
 
@@ -42,6 +53,42 @@ class NextTrainModel {
             // Properties may be unavailable on sideloaded builds; fall back to LocalConfig.
         }
         return fallback;
+    }
+
+    private function loadLastPosition() as Void {
+        try {
+            var saved = Application.Storage.getValue(LAST_POS_KEY);
+            if (saved instanceof Dictionary) {
+                var lat = toDoubleOrNull(saved.get("lat"));
+                var lon = toDoubleOrNull(saved.get("lon"));
+                if (lat != null && lon != null) {
+                    _lastLat = lat;
+                    _lastLon = lon;
+                }
+            }
+        } catch (ex) {
+            // Ignore invalid cached position entries.
+        }
+    }
+
+    function setPosition(lat as Double, lon as Double, allowReorder as Boolean) as Boolean {
+        _lastLat = lat;
+        _lastLon = lon;
+
+        try {
+            var pos = {
+                "lat" => lat,
+                "lon" => lon,
+            };
+            Application.Storage.setValue(LAST_POS_KEY, pos as Application.Storage.ValueType);
+        } catch (ex) {
+            // Non-fatal if storage write fails.
+        }
+
+        if (allowReorder && !userSelectedStop && stops.size() > 1) {
+            return sortStopsByDistance();
+        }
+        return false;
     }
 
     private function loadCache() as Void {
@@ -84,6 +131,10 @@ class NextTrainModel {
             updatedAt = rawUpdated;
         }
 
+        if (!userSelectedStop && _lastLat != null && _lastLon != null && stops.size() > 1) {
+            sortStopsByDistance();
+        }
+
         if (stops.size() == 0) {
             stopIndex = 0;
             cardIndex = 0;
@@ -94,6 +145,97 @@ class NextTrainModel {
             clampCardIndex();
         }
         return true;
+    }
+
+    private function sortStopsByDistance() as Boolean {
+        var lat = _lastLat;
+        var lon = _lastLon;
+        if (lat == null || lon == null || stops.size() <= 1) {
+            return false;
+        }
+
+        var count = stops.size();
+        var sorted = new Array<Object>[count];
+        var distances = new Array<Double>[count];
+
+        for (var i = 0; i < count; i++) {
+            var stop = stops[i] as Object;
+            sorted[i] = stop;
+            distances[i] = computeStopDistance(stop, lat, lon);
+        }
+
+        var previousFirstId = getStopId(stops[0] as Object?);
+
+        // Insertion sort keeps default order on equal distances and avoids allocations.
+        for (var i = 1; i < count; i++) {
+            var currentStop = sorted[i];
+            var currentDist = distances[i];
+            var j = i - 1;
+            while (j >= 0 && distances[j] > currentDist) {
+                sorted[j + 1] = sorted[j];
+                distances[j + 1] = distances[j];
+                j--;
+            }
+            sorted[j + 1] = currentStop;
+            distances[j + 1] = currentDist;
+        }
+
+        stops = sorted as Array;
+        var newFirstId = getStopId(stops[0] as Object?);
+        stopIndex = 0;
+        cardIndex = 0;
+        return !newFirstId.equals(previousFirstId);
+    }
+
+    private function computeStopDistance(stop as Object?, userLat as Double, userLon as Double) as Double {
+        if (!(stop instanceof Dictionary)) {
+            return 1.0e9d;
+        }
+        var stopLat = toDoubleOrNull(stop.get("lat") as Object?);
+        var stopLon = toDoubleOrNull(stop.get("lon") as Object?);
+        if (stopLat == null || stopLon == null) {
+            return 1.0e9d;
+        }
+        return haversineKm(userLat, userLon, stopLat, stopLon);
+    }
+
+    private function haversineKm(lat1 as Double, lon1 as Double, lat2 as Double, lon2 as Double) as Double {
+        var dLat = Math.toRadians(lat2 - lat1);
+        var dLon = Math.toRadians(lon2 - lon1);
+        var rLat1 = Math.toRadians(lat1);
+        var rLat2 = Math.toRadians(lat2);
+
+        var sinLat = Math.sin(dLat / 2.0d);
+        var sinLon = Math.sin(dLon / 2.0d);
+        var a = (sinLat * sinLat) + (Math.cos(rLat1) * Math.cos(rLat2) * sinLon * sinLon);
+        if (a > 1.0d) {
+            a = 1.0d;
+        }
+        var c = 2.0d * Math.atan2(Math.sqrt(a), Math.sqrt(1.0d - a));
+        return EARTH_RADIUS_KM * c;
+    }
+
+    private function toDoubleOrNull(raw as Object?) as Double? {
+        if (raw instanceof Double) {
+            return raw;
+        }
+        if (raw instanceof Float) {
+            return raw.toDouble();
+        }
+        if (raw instanceof Number) {
+            return raw.toDouble();
+        }
+        return null;
+    }
+
+    private function getStopId(stop as Object?) as String {
+        if (stop instanceof Dictionary) {
+            var id = stop.get("id");
+            if (id instanceof String) {
+                return id;
+            }
+        }
+        return "";
     }
 
     private function clampCardIndex() as Void {
@@ -148,6 +290,7 @@ class NextTrainModel {
         if (stops.size() <= 1) {
             return;
         }
+        userSelectedStop = true;
         stopIndex = (stopIndex + 1) % stops.size();
         cardIndex = 0;
     }
@@ -156,6 +299,7 @@ class NextTrainModel {
         if (stops.size() <= 1) {
             return;
         }
+        userSelectedStop = true;
         stopIndex = (stopIndex - 1 + stops.size()) % stops.size();
         cardIndex = 0;
     }

@@ -5,7 +5,8 @@
   --border: #262934;
   --text: #f3f4f6;
   --muted: #9ca3af;
-  --line-r: #e473a7;
+  --warn: #f5b971;
+  --line-r: #ff82b4;
 }
 
 * {
@@ -74,10 +75,19 @@ body {
   opacity: 0.8;
 }
 
+.refresh-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
 .status {
   margin: 0 0 1rem;
   color: var(--muted);
   font-size: 0.875rem;
+}
+
+.status.is-error {
+  color: var(--warn);
 }
 
 .stops {

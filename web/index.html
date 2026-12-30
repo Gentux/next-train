@@ -3,22 +3,24 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0c0d10" />
     <title>next-train — Line R</title>
+    <link rel="manifest" href="manifest.json" />
+    <link rel="icon" href="icon-192.png" type="image/png" />
+    <link rel="apple-touch-icon" href="icon-192.png" />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <main class="app">
       <header class="header">
         <div class="title-group">
-          <span class="line-badge" style="--line-color: #E473A7">R</span>
+          <span class="line-badge" style="--line-color: #FF82B4">R</span>
           <h1>next-train</h1>
         </div>
         <button id="refresh-btn" class="refresh-btn" type="button">Refresh</button>
       </header>
 
-      <p id="status" class="status" role="status">
-        Edge Function endpoint not configured yet.
-      </p>
+      <p id="status" class="status" role="status">Loading...</p>
 
       <section id="stops" class="stops" aria-live="polite"></section>
     </main>

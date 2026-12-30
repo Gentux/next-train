@@ -7,7 +7,7 @@
         minApiLevel="4.2.0"
         name="@Strings.AppName"
         type="watch-app"
-        version="0.1.0">
+        version="4.0.0">
         <iq:products>
             <iq:product id="fr165m"/>
             <iq:product id="vivoactive5"/>

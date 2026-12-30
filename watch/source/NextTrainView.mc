@@ -105,6 +105,8 @@ class NextTrainView extends WatchUi.View {
         } else if (_model.errorMessage != null) {
             message = _model.errorMessage as String;
             color = WARN_COLOR;
+        } else if (_model.fetchedAtSec != null) {
+            message = "No nearby stops";
         }
 
         dc.setColor(_model.DEFAULT_LINE_COLOR, Graphics.COLOR_TRANSPARENT);

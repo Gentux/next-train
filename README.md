@@ -29,6 +29,7 @@ See [`SPEC.md`](SPEC.md) for the functional scope, JSON data contract, UX layout
 
 ### 2. Web Client (`web/`)
 
+- Live URL (temporary): https://next-train-idf.netlify.app/
 - Zero build step: open locally or deploy on Netlify with:
   - **Publish directory:** `web`
   - **Build command:** *(leave empty)*

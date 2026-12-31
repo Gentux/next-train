@@ -182,6 +182,16 @@ body {
   letter-spacing: 0.04em;
 }
 
+.stop-error {
+  margin: 0;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 0.85rem;
+  background: var(--surface);
+  color: var(--warn);
+  font-size: 0.875rem;
+}
+
 .card-list {
   display: flex;
   flex-direction: column;

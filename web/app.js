@@ -265,13 +265,29 @@ function renderStops(data, elapsedMin = 0) {
     heading.className = "stop-title";
     heading.textContent = stop.name;
 
-    const list = document.createElement("div");
-    list.className = "card-list";
-    for (const card of stop.cards || []) {
-      list.append(renderCard(card, elapsedMin));
+    section.append(heading);
+
+    if (
+      stop.error &&
+      typeof stop.error.message === "string" &&
+      stop.error.message.trim().length > 0
+    ) {
+      const stopErrorEl = document.createElement("p");
+      stopErrorEl.className = "stop-error";
+      stopErrorEl.textContent = stop.error.message;
+      section.append(stopErrorEl);
     }
 
-    section.append(heading, list);
+    const cards = Array.isArray(stop.cards) ? stop.cards : [];
+    if (cards.length > 0) {
+      const list = document.createElement("div");
+      list.className = "card-list";
+      for (const card of cards) {
+        list.append(renderCard(card, elapsedMin));
+      }
+      section.append(list);
+    }
+
     stopsEl.append(section);
   }
 }
@@ -400,6 +416,15 @@ async function fetchDepartures() {
       let detail = `HTTP ${response.status}`;
       if (response.status === 404) {
         detail = `Profile ${activeProfileCode || ""} not found`.trim();
+      } else {
+        try {
+          const errBody = await response.json();
+          if (errBody && typeof errBody.error === "string" && errBody.error.trim().length > 0) {
+            detail = errBody.error.trim();
+          }
+        } catch {
+          // Keep HTTP status fallback when error body is not JSON.
+        }
       }
       throw new Error(detail);
     }

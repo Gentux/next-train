@@ -11,6 +11,7 @@ class NextTrainApp extends Application.AppBase {
 
     private var _model as NextTrainModel;
     private var _hasFetched as Boolean;
+    private var _isFetching as Boolean;
     private var _fetchedLat as Double?;
     private var _fetchedLon as Double?;
     private var _staleTimer as Timer.Timer?;
@@ -19,6 +20,7 @@ class NextTrainApp extends Application.AppBase {
         AppBase.initialize();
         _model = new NextTrainModel();
         _hasFetched = false;
+        _isFetching = false;
         _fetchedLat = null;
         _fetchedLon = null;
         _staleTimer = null;
@@ -155,6 +157,10 @@ class NextTrainApp extends Application.AppBase {
     }
 
     function fetchDepartures() as Void {
+        if (_isFetching) {
+            return;
+        }
+
         var baseUrl = _model.getEndpointUrl();
         if (baseUrl.length() == 0) {
             _model.isLoading = false;
@@ -178,6 +184,7 @@ class NextTrainApp extends Application.AppBase {
         var url = buildRequestUrl(baseUrl, profileCode, showOptional, lat, lon);
 
         _hasFetched = true;
+        _isFetching = true;
         _fetchedLat = lat;
         _fetchedLon = lon;
         _model.isLoading = true;
@@ -193,15 +200,23 @@ class NextTrainApp extends Application.AppBase {
             :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON,
         };
 
-        Communications.makeWebRequest(
-            url,
-            null,
-            options,
-            method(:onReceive)
-        );
+        try {
+            Communications.makeWebRequest(
+                url,
+                null,
+                options,
+                method(:onReceive)
+            );
+        } catch (ex) {
+            _isFetching = false;
+            _model.isLoading = false;
+            _model.errorMessage = "Request failed";
+            WatchUi.requestUpdate();
+        }
     }
 
     function onReceive(responseCode as Number, data as Dictionary or String or Null) as Void {
+        _isFetching = false;
         _model.isLoading = false;
 
         if (responseCode == 200 && data instanceof Dictionary) {

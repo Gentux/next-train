@@ -29,7 +29,7 @@ class NextTrainView extends WatchUi.View {
         var elapsedMin = _model.isCached ? _model.getElapsedMinutes() : 0;
 
         if (stop == null) {
-            drawEmptyState(dc, cx, h);
+            drawEmptyState(dc, cx, h, "No nearby stops");
             return;
         }
 
@@ -39,7 +39,7 @@ class NextTrainView extends WatchUi.View {
                 drawStopErrorState(dc, w, cx, h, stop, stopError, elapsedMin);
                 return;
             }
-            drawEmptyState(dc, cx, h);
+            drawEmptyState(dc, cx, h, "No departures");
             return;
         }
 
@@ -106,7 +106,12 @@ class NextTrainView extends WatchUi.View {
         drawStatusFooter(dc, cx, (h * 90) / 100, elapsedMin);
     }
 
-    private function drawEmptyState(dc as Graphics.Dc, cx as Number, h as Number) as Void {
+    private function drawEmptyState(
+        dc as Graphics.Dc,
+        cx as Number,
+        h as Number,
+        fetchedFallback as String
+    ) as Void {
         var message = "No data";
         var color = TEXT_MUTED;
 
@@ -116,7 +121,7 @@ class NextTrainView extends WatchUi.View {
             message = _model.errorMessage as String;
             color = WARN_COLOR;
         } else if (_model.fetchedAtSec != null) {
-            message = "No nearby stops";
+            message = fetchedFallback;
         }
 
         dc.setColor(_model.DEFAULT_LINE_COLOR, Graphics.COLOR_TRANSPARENT);

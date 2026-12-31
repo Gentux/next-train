@@ -1,9 +1,15 @@
-const FUNCTIONS_BASE = "https://epxoxcwmmijclusuwsvz.supabase.co/functions/v1";
+const {
+  FUNCTIONS_BASE,
+  PROFILE_CODE_REGEX,
+  MAX_STOPS,
+  MAX_STOP_NAME_LENGTH,
+  MIN_RADIUS_M,
+  MAX_RADIUS_M,
+  apiHeaders,
+  fetchWithTimeout,
+} = window.NextTrainShared;
 const PROFILE_URL = `${FUNCTIONS_BASE}/profile`;
 const SEARCH_URL = `${FUNCTIONS_BASE}/search`;
-const API_TOKEN = "sb_publishable_xKW8GV5v8G2zMDA7olTZQQ_ZppnxOkV";
-const MAX_STOPS = 8;
-const PROFILE_CODE_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/;
 
 const backLink = document.getElementById("back-link");
 const loadCodeInput = document.getElementById("load-code-input");
@@ -27,14 +33,9 @@ const openProfileLink = document.getElementById("open-profile-link");
 let selectedStops = [];
 let lastSavedCode = "";
 let searchTimer = null;
-
-function apiHeaders(extra = {}) {
-  return {
-    Authorization: `Bearer ${API_TOKEN}`,
-    apikey: API_TOKEN,
-    ...extra,
-  };
-}
+let searchAbortController = null;
+let searchRequestSeq = 0;
+const copyTimers = new WeakMap();
 
 function setHelper(el, message, isError = false) {
   el.textContent = message;
@@ -90,7 +91,7 @@ function renderSelectedStops() {
     const nameInput = document.createElement("input");
     nameInput.className = "text-input";
     nameInput.type = "text";
-    nameInput.maxLength = 48;
+    nameInput.maxLength = MAX_STOP_NAME_LENGTH;
     nameInput.value = stop.name;
     nameInput.setAttribute("aria-label", "Display name");
     nameInput.addEventListener("input", () => {
@@ -112,15 +113,17 @@ function renderSelectedStops() {
     const radiusInput = document.createElement("input");
     radiusInput.className = "text-input radius-input";
     radiusInput.type = "number";
-    radiusInput.min = "100";
-    radiusInput.max = "50000";
+    radiusInput.min = String(MIN_RADIUS_M);
+    radiusInput.max = String(MAX_RADIUS_M);
     radiusInput.step = "100";
     radiusInput.placeholder = "Radius (m)";
-    radiusInput.value = stop.radius_m ? String(stop.radius_m) : "";
+    radiusInput.value = stop.radius_m !== null && stop.radius_m !== undefined
+      ? String(stop.radius_m)
+      : "";
     radiusInput.hidden = stop.priority !== "optional";
     radiusInput.addEventListener("input", () => {
       const val = radiusInput.value.trim();
-      stop.radius_m = val ? Number(val) : null;
+      stop.radius_m = val === "" ? null : Number(val);
     });
 
     prioritySelect.addEventListener("change", () => {
@@ -204,7 +207,7 @@ function addStopLine(stop, line) {
 
   selectedStops.push({
     id: makeUniqueId(stop.name, line.line),
-    name: stop.name.slice(0, 48),
+    name: stop.name.slice(0, MAX_STOP_NAME_LENGTH),
     monitoring_ref: stop.monitoring_ref,
     line_ref: line.line_ref,
     line: line.line,
@@ -265,27 +268,48 @@ function renderSearchResults(stops) {
 
 async function runSearch() {
   const query = searchInput.value.trim();
+  if (searchAbortController) {
+    searchAbortController.abort();
+    searchAbortController = null;
+  }
   if (query.length < 2) {
     searchResultsEl.replaceChildren();
     setHelper(searchStatus, "Type at least 2 characters to search.");
     return;
   }
 
+  const requestId = ++searchRequestSeq;
+  const controller = new AbortController();
+  searchAbortController = controller;
+
   searchBtn.disabled = true;
   setHelper(searchStatus, "Searching...");
   try {
     const url = `${SEARCH_URL}?q=${encodeURIComponent(query)}`;
-    const response = await fetch(url, { headers: apiHeaders() });
+    const response = await fetchWithTimeout(url, {
+      headers: apiHeaders(),
+      signal: controller.signal,
+    });
     const data = await response.json();
     if (!response.ok) {
       throw new Error(data.error || `HTTP ${response.status}`);
     }
-    renderSearchResults(data.stops);
+    if (requestId === searchRequestSeq) {
+      renderSearchResults(data.stops);
+    }
   } catch (error) {
-    searchResultsEl.replaceChildren();
-    setHelper(searchStatus, `Search failed (${error.message}).`, true);
+    if (error && error.name === "AbortError") {
+      return;
+    }
+    if (requestId === searchRequestSeq) {
+      searchResultsEl.replaceChildren();
+      setHelper(searchStatus, `Search failed (${error.message}).`, true);
+    }
   } finally {
-    searchBtn.disabled = false;
+    if (requestId === searchRequestSeq) {
+      searchAbortController = null;
+      searchBtn.disabled = false;
+    }
   }
 }
 
@@ -299,7 +323,7 @@ async function loadProfile(rawCode) {
   loadBtn.disabled = true;
   setHelper(loadStatus, "Loading profile...");
   try {
-    const response = await fetch(`${PROFILE_URL}?code=${encodeURIComponent(code)}`, {
+    const response = await fetchWithTimeout(`${PROFILE_URL}?code=${encodeURIComponent(code)}`, {
       headers: apiHeaders(),
     });
     const data = await response.json();
@@ -326,29 +350,55 @@ async function loadProfile(rawCode) {
   }
 }
 
+function validateSelectedStops() {
+  for (let i = 0; i < selectedStops.length; i++) {
+    const s = selectedStops[i];
+    const name = (s.name || "").trim();
+    if (!name || name.length > MAX_STOP_NAME_LENGTH) {
+      return `Stop #${i + 1}: name must be 1-${MAX_STOP_NAME_LENGTH} characters.`;
+    }
+    if (s.priority === "optional" && s.radius_m !== null && s.radius_m !== undefined) {
+      const radius = Number(s.radius_m);
+      if (!Number.isFinite(radius) || radius < MIN_RADIUS_M || radius > MAX_RADIUS_M) {
+        return `Stop "${name}": radius must be between ${MIN_RADIUS_M} and ${MAX_RADIUS_M} m.`;
+      }
+    }
+  }
+  return null;
+}
+
 async function saveProfile() {
   if (selectedStops.length === 0) return;
 
+  const validationError = validateSelectedStops();
+  if (validationError) {
+    setHelper(saveStatus, validationError, true);
+    return;
+  }
+
   const payload = {
     label: profileLabelInput.value.trim() || null,
-    stops: selectedStops.map((s) => ({
-      id: s.id,
-      name: s.name.trim(),
-      monitoring_ref: s.monitoring_ref,
-      line_ref: s.line_ref,
-      line: s.line,
-      color: s.color,
-      lat: s.lat,
-      lon: s.lon,
-      priority: s.priority,
-      ...(s.priority === "optional" && s.radius_m ? { radius_m: Number(s.radius_m) } : {}),
-    })),
+    stops: selectedStops.map((s) => {
+      const hasRadius = s.priority === "optional" && s.radius_m !== null && s.radius_m !== undefined;
+      return {
+        id: s.id,
+        name: s.name.trim(),
+        monitoring_ref: s.monitoring_ref,
+        line_ref: s.line_ref,
+        line: s.line,
+        color: s.color,
+        lat: s.lat,
+        lon: s.lon,
+        priority: s.priority,
+        ...(hasRadius ? { radius_m: Number(s.radius_m) } : {}),
+      };
+    }),
   };
 
   saveBtn.disabled = true;
   setHelper(saveStatus, "Saving...");
   try {
-    const response = await fetch(PROFILE_URL, {
+    const response = await fetchWithTimeout(PROFILE_URL, {
       method: "POST",
       headers: apiHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
@@ -381,10 +431,14 @@ async function saveProfile() {
 async function copyText(text, btn, defaultLabel) {
   try {
     await navigator.clipboard.writeText(text);
+    const prevTimer = copyTimers.get(btn);
+    if (prevTimer) clearTimeout(prevTimer);
     btn.textContent = "Copied!";
-    setTimeout(() => {
+    const nextTimer = setTimeout(() => {
       btn.textContent = defaultLabel;
+      copyTimers.delete(btn);
     }, 1500);
+    copyTimers.set(btn, nextTimer);
   } catch {
     setHelper(saveStatus, "Clipboard unavailable — copy the code manually.", true);
   }
@@ -408,6 +462,12 @@ searchInput.addEventListener("input", () => {
   if (searchTimer) clearTimeout(searchTimer);
   const q = searchInput.value.trim();
   if (q.length < 2) {
+    if (searchAbortController) {
+      searchAbortController.abort();
+      searchAbortController = null;
+    }
+    searchRequestSeq++;
+    searchBtn.disabled = false;
     searchResultsEl.replaceChildren();
     setHelper(searchStatus, "");
     return;

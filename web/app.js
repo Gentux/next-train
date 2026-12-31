@@ -1,8 +1,12 @@
-// Deployed Supabase Edge Function base URL and public publishable key
-// (safe for browser clients; never use service_role or PRIM_API_KEY here).
-const FUNCTIONS_BASE = "https://epxoxcwmmijclusuwsvz.supabase.co/functions/v1";
+const {
+  FUNCTIONS_BASE,
+  API_TOKEN,
+  PROFILE_CODE_REGEX,
+  normalizeProfileCode,
+  apiHeaders,
+  fetchWithTimeout,
+} = window.NextTrainShared;
 const API_URL = `${FUNCTIONS_BASE}/transilien-next`;
-const API_TOKEN = "sb_publishable_xKW8GV5v8G2zMDA7olTZQQ_ZppnxOkV";
 
 // Legacy departure cache key removed in v4 (cleaned up on startup).
 const LEGACY_CACHE_KEY = "next-train:last-payload";
@@ -15,7 +19,6 @@ const AUTO_REFRESH_MS = 45_000;
 const STALE_TTL_MS = 10 * 60_000;
 const REFETCH_DISTANCE_KM = 1;
 const EARTH_RADIUS_KM = 6371;
-const PROFILE_CODE_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/;
 
 const statusEl = document.getElementById("status");
 const stopsEl = document.getElementById("stops");
@@ -26,6 +29,7 @@ const profilePillEl = document.getElementById("profile-pill");
 
 let isFetching = false;
 let hasFetched = false;
+let hasPermanentError = false;
 let lastFetchedPosition = null;
 let lastData = null;
 let lastSuccessMs = null;
@@ -54,12 +58,6 @@ function safeStorageRemove(key) {
   } catch {
     // Ignore storage errors.
   }
-}
-
-function normalizeProfileCode(raw) {
-  if (typeof raw !== "string") return "";
-  const cleaned = raw.trim().toUpperCase();
-  return PROFILE_CODE_REGEX.test(cleaned) ? cleaned : "";
 }
 
 function resolveInitialPreferences() {
@@ -364,7 +362,7 @@ function requestLocation() {
       lastPosition = nextPos;
       savePosition(nextPos);
 
-      if (shouldRefetchForPosition(nextPos)) {
+      if (shouldRefetchForPosition(nextPos) && !hasPermanentError) {
         fetchDepartures();
         return;
       }
@@ -406,14 +404,12 @@ async function fetchDepartures() {
   }
 
   try {
-    const response = await fetch(requestUrl, {
-      headers: {
-        Authorization: `Bearer ${API_TOKEN}`,
-        apikey: API_TOKEN,
-      },
+    const response = await fetchWithTimeout(requestUrl, {
+      headers: apiHeaders(),
     });
     if (!response.ok) {
       let detail = `HTTP ${response.status}`;
+      const isPermanent = response.status === 400 || response.status === 404;
       if (response.status === 404) {
         detail = `Profile ${activeProfileCode || ""} not found`.trim();
       } else {
@@ -426,13 +422,19 @@ async function fetchDepartures() {
           // Keep HTTP status fallback when error body is not JSON.
         }
       }
+      hasPermanentError = isPermanent;
       throw new Error(detail);
     }
 
     const data = await response.json();
+    if (!data || !Array.isArray(data.stops)) {
+      throw new Error("Invalid server response");
+    }
+
     lastData = data;
     lastSuccessMs = Date.now();
     lastErrorMessage = null;
+    hasPermanentError = false;
     renderStops(data, 0);
 
     const updatedAt = formatUpdatedAt(data.updated_at);
@@ -446,11 +448,15 @@ async function fetchDepartures() {
   }
 }
 
-refreshBtn.addEventListener("click", fetchDepartures);
+refreshBtn.addEventListener("click", () => {
+  hasPermanentError = false;
+  fetchDepartures();
+});
 
 optionalToggle.addEventListener("change", () => {
   activeShowOptional = optionalToggle.checked;
   safeStorageSet(SHOW_OPTIONAL_KEY, activeShowOptional ? "1" : "0");
+  hasPermanentError = false;
   fetchDepartures();
 });
 
@@ -459,12 +465,14 @@ document.addEventListener("visibilitychange", () => {
     if (lastErrorMessage) {
       updateStaleView();
     }
-    fetchDepartures();
+    if (!hasPermanentError) {
+      fetchDepartures();
+    }
   }
 });
 
 setInterval(() => {
-  if (document.visibilityState === "visible") {
+  if (document.visibilityState === "visible" && !hasPermanentError) {
     fetchDepartures();
   }
 }, AUTO_REFRESH_MS);

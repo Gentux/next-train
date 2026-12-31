@@ -216,7 +216,12 @@ class NextTrainApp extends Application.AppBase {
         } else if (responseCode == 404) {
             _model.errorMessage = "Bad profile";
         } else {
-            _model.errorMessage = "HTTP " + responseCode.toString();
+            var fallback = "HTTP " + responseCode.toString();
+            if (data instanceof Dictionary) {
+                _model.errorMessage = _model.mapErrorCode(data.get("code") as Object?, fallback);
+            } else {
+                _model.errorMessage = fallback;
+            }
         }
 
         if (_model.isDataFresh()) {

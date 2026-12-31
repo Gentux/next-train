@@ -348,6 +348,27 @@ class NextTrainModel {
         return [] as Array;
     }
 
+    function mapErrorCode(code as Object?, fallback as String) as String {
+        if (code instanceof String) {
+            if (code.equals("PRIM_RATE_LIMIT")) {
+                return "Rate limit PRIM";
+            }
+            if (code.equals("PRIM_UPSTREAM_ERROR")) {
+                return "PRIM error";
+            }
+        }
+        return fallback;
+    }
+
+    function getStopErrorMessage(stop as Dictionary) as String? {
+        var rawError = stop.get("error");
+        if (rawError instanceof Dictionary) {
+            var code = rawError.get("code");
+            return mapErrorCode(code as Object?, "PRIM error");
+        }
+        return null;
+    }
+
     function getCurrentCard() as Dictionary? {
         var cards = getCurrentCards();
         if (cards.size() == 0) {

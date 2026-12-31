@@ -26,13 +26,23 @@ class NextTrainView extends WatchUi.View {
 
         var stop = _model.getCurrentStop();
         var card = _model.getCurrentCard();
+        var elapsedMin = _model.isCached ? _model.getElapsedMinutes() : 0;
 
-        if (stop == null || card == null) {
+        if (stop == null) {
             drawEmptyState(dc, cx, h);
             return;
         }
 
-        var elapsedMin = _model.isCached ? _model.getElapsedMinutes() : 0;
+        if (card == null) {
+            var stopError = _model.getStopErrorMessage(stop);
+            if (stopError != null) {
+                drawStopErrorState(dc, w, cx, h, stop, stopError, elapsedMin);
+                return;
+            }
+            drawEmptyState(dc, cx, h);
+            return;
+        }
+
         var rawNextList = getNextList(card);
         var nextList = adjustNextList(rawNextList, elapsedMin);
         var firstDropped = (elapsedMin > 0 && rawNextList.size() > 0 &&
@@ -135,6 +145,49 @@ class NextTrainView extends WatchUi.View {
             "Tap to refresh",
             Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
         );
+    }
+
+    private function drawStopErrorState(
+        dc as Graphics.Dc,
+        w as Number,
+        cx as Number,
+        h as Number,
+        stop as Dictionary,
+        errorLabel as String,
+        elapsedMin as Number
+    ) as Void {
+        var stopName = getStringField(stop, "name", "");
+        var displayName = truncateToWidth(dc, stopName, Graphics.FONT_SMALL, (w * 70) / 100);
+
+        dc.setColor(TEXT_PRIMARY, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(
+            cx,
+            (h * 18) / 100,
+            Graphics.FONT_SMALL,
+            displayName,
+            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
+        );
+
+        dc.setColor(WARN_COLOR, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(
+            cx,
+            (h * 48) / 100,
+            Graphics.FONT_SMALL,
+            errorLabel,
+            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
+        );
+
+        var hint = _model.stops.size() > 1 ? "Swipe for other stops" : "Tap to refresh";
+        dc.setColor(TEXT_MUTED, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(
+            cx,
+            (h * 64) / 100,
+            Graphics.FONT_XTINY,
+            hint,
+            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
+        );
+
+        drawStatusFooter(dc, cx, (h * 90) / 100, elapsedMin);
     }
 
     private function drawHeader(

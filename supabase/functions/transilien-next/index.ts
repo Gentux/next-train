@@ -1,5 +1,5 @@
 // Supabase Edge Function: transilien-next
-// Queries the PRIM API (stop-monitoring) and returns a compact v1-v4 JSON payload.
+// Queries the PRIM API (stop-monitoring) with server-side caching and returns a compact v1-v5 JSON payload.
 // Contract source of truth: SPEC.md
 
 import { type Coordinates, haversineKm, parseCoordinates } from "../_shared/geo.ts";
@@ -10,8 +10,35 @@ import {
   type ProfileStopConfig,
   type ProfileStore,
 } from "../_shared/profiles.ts";
+import {
+  type CachedDeparture,
+  createSupabaseStopCacheStore,
+  isCacheEntryFresh,
+  makeStopCacheKey,
+  type StopCacheEntry,
+  type StopCacheStore,
+} from "../_shared/stop_cache.ts";
 
 export { type Coordinates, haversineKm, parseCoordinates };
+
+export type PrimErrorCode = "PRIM_RATE_LIMIT" | "PRIM_UPSTREAM_ERROR";
+
+export interface StopError {
+  message: string;
+  code: PrimErrorCode;
+}
+
+export class PrimApiError extends Error {
+  readonly status: 429 | 502;
+  readonly code: PrimErrorCode;
+
+  constructor(status: 429 | 502, code: PrimErrorCode, message: string) {
+    super(message);
+    this.name = "PrimApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
 
 export interface DepartureCard {
   title: string;
@@ -28,6 +55,7 @@ export interface StopSchedule {
   lat: number;
   lon: number;
   cards: DepartureCard[];
+  error?: StopError;
 }
 
 export interface NextTrainResponse {
@@ -69,7 +97,17 @@ interface ParsedDeparture {
 export const PRIM_ENDPOINT =
   "https://prim.iledefrance-mobilites.fr/marketplace/stop-monitoring";
 export const PRIM_TIMEOUT_MS = 5_500;
+export const PRIM_MAX_CONCURRENCY = 2;
 export const MAX_CARDS_PER_STOP = 6;
+
+export const PRIM_RATE_LIMIT_MESSAGE =
+  "Failed to fetch: request limit reached on PRIM API";
+export const PRIM_TIMEOUT_MESSAGE =
+  "Failed to fetch: PRIM API request timed out";
+export const PRIM_INVALID_PAYLOAD_MESSAGE =
+  "Failed to fetch: PRIM API returned an invalid response";
+export const PRIM_REQUEST_FAILED_MESSAGE =
+  "Failed to fetch: PRIM API request failed";
 
 export const LINE_R_REF = "STIF:Line::C01731:";
 export const LINE_R_CODE = "R";
@@ -380,6 +418,86 @@ export function buildNextTrainResponse(
   };
 }
 
+export function isValidPrimPayload(payload: unknown): payload is PrimStopMonitoringPayload {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return false;
+  }
+  const siri = (payload as PrimStopMonitoringPayload).Siri;
+  return Array.isArray(siri?.ServiceDelivery?.StopMonitoringDelivery);
+}
+
+export function classifyPrimError(error: unknown): PrimApiError {
+  if (error instanceof PrimApiError) {
+    return error;
+  }
+  if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+    return new PrimApiError(502, "PRIM_UPSTREAM_ERROR", PRIM_TIMEOUT_MESSAGE);
+  }
+  if (error instanceof SyntaxError) {
+    return new PrimApiError(502, "PRIM_UPSTREAM_ERROR", PRIM_INVALID_PAYLOAD_MESSAGE);
+  }
+  return new PrimApiError(502, "PRIM_UPSTREAM_ERROR", PRIM_REQUEST_FAILED_MESSAGE);
+}
+
+function toCachedDepartures(departures: ParsedDeparture[]): CachedDeparture[] {
+  return departures.map((dep) => ({
+    depDate: dep.depDate.toISOString(),
+    dirRef: dep.dirRef,
+    destRef: dep.destRef,
+    destName: dep.destName,
+    platform: dep.platform,
+  }));
+}
+
+function fromCachedDepartures(cached: CachedDeparture[], now: Date): ParsedDeparture[] {
+  const nowMs = now.getTime();
+  const departures: ParsedDeparture[] = [];
+
+  for (const item of cached) {
+    const depDate = new Date(item.depDate);
+    if (Number.isNaN(depDate.getTime()) || depDate.getTime() < nowMs) {
+      continue;
+    }
+    departures.push({
+      depDate,
+      dirRef: item.dirRef,
+      destRef: item.destRef,
+      destName: item.destName,
+      platform: item.platform,
+    });
+  }
+
+  departures.sort((a, b) => a.depDate.getTime() - b.depDate.getTime());
+  return departures;
+}
+
+export async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  if (items.length === 0) {
+    return [];
+  }
+  const results = new Array<PromiseSettledResult<R>>(items.length);
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  let nextIndex = 0;
+
+  async function runWorker(): Promise<void> {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      try {
+        results[idx] = { status: "fulfilled", value: await worker(items[idx]) };
+      } catch (reason) {
+        results[idx] = { status: "rejected", reason };
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
 async function fetchStopMonitoring(
   stopRef: string,
   lineRef: string,
@@ -388,24 +506,216 @@ async function fetchStopMonitoring(
   const url = `${PRIM_ENDPOINT}?MonitoringRef=${encodeURIComponent(stopRef)}&LineRef=${
     encodeURIComponent(lineRef)
   }`;
-  const response = await fetch(url, {
-    headers: {
-      apikey: apiKey,
-      Accept: "application/json",
-    },
-    signal: AbortSignal.timeout(PRIM_TIMEOUT_MS),
-  });
-
-  if (!response.ok) {
-    throw new Error(`PRIM HTTP ${response.status} for ${stopRef}`);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: {
+        apikey: apiKey,
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(PRIM_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw classifyPrimError(error);
   }
 
-  return await response.json() as PrimStopMonitoringPayload;
+  if (response.status === 429) {
+    throw new PrimApiError(429, "PRIM_RATE_LIMIT", PRIM_RATE_LIMIT_MESSAGE);
+  }
+
+  if (!response.ok) {
+    throw new PrimApiError(
+      502,
+      "PRIM_UPSTREAM_ERROR",
+      `Failed to fetch: PRIM API returned HTTP ${response.status}`,
+    );
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    throw classifyPrimError(error);
+  }
+
+  if (!isValidPrimPayload(payload)) {
+    throw new PrimApiError(502, "PRIM_UPSTREAM_ERROR", PRIM_INVALID_PAYLOAD_MESSAGE);
+  }
+
+  return payload;
+}
+
+interface StopResolutionTarget {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  monitoring_ref: string;
+  line_ref: string;
+  buildCards: (departures: ParsedDeparture[], now: Date) => DepartureCard[];
+}
+
+type ResolvedTargetResult =
+  | { ok: true; departures: ParsedDeparture[] }
+  | { ok: false; error: PrimApiError };
+
+async function resolveDeparturesByKey(
+  targets: StopResolutionTarget[],
+  deps: {
+    primApiKey: string;
+    cacheStore?: StopCacheStore | null;
+    fetchStop: typeof fetchStopMonitoring;
+    now: Date;
+  },
+): Promise<Map<string, ResolvedTargetResult>> {
+  const uniquePairs = new Map<string, { monitoringRef: string; lineRef: string }>();
+  for (const target of targets) {
+    const cacheKey = makeStopCacheKey(target.monitoring_ref, target.line_ref);
+    if (!uniquePairs.has(cacheKey)) {
+      uniquePairs.set(cacheKey, {
+        monitoringRef: target.monitoring_ref,
+        lineRef: target.line_ref,
+      });
+    }
+  }
+
+  const keys = [...uniquePairs.keys()];
+  const resolved = new Map<string, ResolvedTargetResult>();
+
+  // Best-effort batch lookup from server-side stop_cache.
+  let cachedEntries = new Map<string, StopCacheEntry>();
+  if (deps.cacheStore && keys.length > 0) {
+    try {
+      cachedEntries = await deps.cacheStore.getMany(keys);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Cache read error";
+      console.warn("transilien-next stop_cache read error:", message);
+    }
+  }
+
+  const misses: Array<{ key: string; monitoringRef: string; lineRef: string }> = [];
+  for (const [key, pair] of uniquePairs.entries()) {
+    const entry = cachedEntries.get(key);
+    if (isCacheEntryFresh(entry, deps.now)) {
+      resolved.set(key, {
+        ok: true,
+        departures: fromCachedDepartures(entry.departures, deps.now),
+      });
+    } else {
+      misses.push({ key, ...pair });
+    }
+  }
+
+  // Only cache misses hit PRIM and consume concurrency slots (max 2).
+  if (misses.length > 0) {
+    const settled = await runWithConcurrency(
+      misses,
+      PRIM_MAX_CONCURRENCY,
+      async (miss) => {
+        const payload = await deps.fetchStop(
+          miss.monitoringRef,
+          miss.lineRef,
+          deps.primApiKey,
+        );
+        if (!isValidPrimPayload(payload)) {
+          throw new PrimApiError(502, "PRIM_UPSTREAM_ERROR", PRIM_INVALID_PAYLOAD_MESSAGE);
+        }
+        const departures = extractDepartures(payload, deps.now, miss.lineRef);
+        if (deps.cacheStore) {
+          try {
+            await deps.cacheStore.upsert({
+              cache_key: miss.key,
+              departures: toCachedDepartures(departures),
+              fetched_at: deps.now.toISOString(),
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "Cache write error";
+            console.warn(`transilien-next stop_cache upsert error for ${miss.key}:`, message);
+          }
+        }
+        return departures;
+      },
+    );
+
+    for (let i = 0; i < misses.length; i++) {
+      const result = settled[i];
+      const miss = misses[i];
+      if (result.status === "fulfilled") {
+        resolved.set(miss.key, { ok: true, departures: result.value });
+      } else {
+        const primError = classifyPrimError(result.reason);
+        console.warn(
+          `transilien-next upstream error for ${miss.key} (${primError.code}):`,
+          result.reason instanceof Error ? result.reason.message : primError.message,
+        );
+        resolved.set(miss.key, { ok: false, error: primError });
+      }
+    }
+  }
+
+  return resolved;
+}
+
+function buildStopsResponse(
+  targets: StopResolutionTarget[],
+  resolvedByKey: Map<string, ResolvedTargetResult>,
+  coords: Coordinates | null,
+  now: Date,
+): Response {
+  const stops: StopSchedule[] = [];
+  let succeededCount = 0;
+  let primaryError: PrimApiError | null = null;
+
+  for (const target of targets) {
+    const cacheKey = makeStopCacheKey(target.monitoring_ref, target.line_ref);
+    const result = resolvedByKey.get(cacheKey);
+    if (result && result.ok) {
+      succeededCount++;
+      stops.push({
+        id: target.id,
+        name: target.name,
+        lat: target.lat,
+        lon: target.lon,
+        cards: target.buildCards(result.departures, now),
+      });
+      continue;
+    }
+
+    const primError = result && !result.ok
+      ? result.error
+      : new PrimApiError(502, "PRIM_UPSTREAM_ERROR", PRIM_REQUEST_FAILED_MESSAGE);
+    if (!primaryError || (primError.status === 429 && primaryError.status !== 429)) {
+      primaryError = primError;
+    }
+    stops.push({
+      id: target.id,
+      name: target.name,
+      lat: target.lat,
+      lon: target.lon,
+      cards: [],
+      error: {
+        message: primError.message,
+        code: primError.code,
+      },
+    });
+  }
+
+  if (succeededCount === 0) {
+    const err = primaryError ??
+      new PrimApiError(502, "PRIM_UPSTREAM_ERROR", PRIM_REQUEST_FAILED_MESSAGE);
+    return jsonResponse({ error: err.message, code: err.code }, err.status);
+  }
+
+  return jsonResponse({
+    updated_at: now.toISOString(),
+    stops: sortStopsByDistance(stops, coords),
+  });
 }
 
 export interface TransilienNextDeps {
   primApiKey?: string;
   profileStore?: ProfileStore | null;
+  cacheStore?: StopCacheStore | null;
   fetchStop?: typeof fetchStopMonitoring;
   now?: () => Date;
 }
@@ -439,6 +749,8 @@ export async function handleTransilienNextRequest(
   const fetchStop = deps.fetchStop ?? fetchStopMonitoring;
   const now = (deps.now ?? (() => new Date()))();
 
+  let targets: StopResolutionTarget[];
+
   if (rawProfile.length > 0) {
     const profileCode = normalizeProfileCode(rawProfile);
     if (!profileCode) {
@@ -468,69 +780,60 @@ export async function handleTransilienNextRequest(
       return jsonResponse({ updated_at: now.toISOString(), stops: [] });
     }
 
-    const settled = await Promise.allSettled(
-      eligible.map(async (stop): Promise<StopSchedule> => {
-        const payload = await fetchStop(stop.monitoring_ref, stop.line_ref, primApiKey);
-        const departures = extractDepartures(payload, now, stop.line_ref);
-        return {
-          id: stop.id,
-          name: stop.name,
-          lat: stop.lat,
-          lon: stop.lon,
-          cards: buildGenericStopCards(stop.name, departures, now, stop.line, stop.color),
-        };
-      }),
-    );
-
-    const stops: StopSchedule[] = [];
-    for (let i = 0; i < settled.length; i++) {
-      const result = settled[i];
-      if (result.status === "fulfilled") {
-        stops.push(result.value);
-      } else {
-        const reason = result.reason instanceof Error ? result.reason.message : "PRIM error";
-        console.warn(`transilien-next stop ${eligible[i].id} error:`, reason);
-      }
+    targets = eligible.map((stop) => ({
+      id: stop.id,
+      name: stop.name,
+      lat: stop.lat,
+      lon: stop.lon,
+      monitoring_ref: stop.monitoring_ref,
+      line_ref: stop.line_ref,
+      buildCards: (departures, currentNow) =>
+        buildGenericStopCards(stop.name, departures, currentNow, stop.line, stop.color),
+    }));
+  } else {
+    // Hardcoded default fallback when ?profile= is omitted.
+    const includeMelun = showOptional || (coords !== null && isNearMelun(coords));
+    targets = [
+      {
+        id: "bourron",
+        name: "Bourron",
+        lat: 48.3422,
+        lon: 2.7106,
+        monitoring_ref: BOURRON_STOP_REF,
+        line_ref: LINE_R_REF,
+        buildCards: (departures, currentNow) => buildBourronCards(departures, currentNow),
+      },
+      {
+        id: "gdl",
+        name: "Gare de Lyon",
+        lat: 48.8448,
+        lon: 2.3735,
+        monitoring_ref: GDL_STOP_REF,
+        line_ref: LINE_R_REF,
+        buildCards: (departures, currentNow) => buildGdlCards(departures, currentNow),
+      },
+    ];
+    if (includeMelun) {
+      targets.push({
+        id: "melun",
+        name: "Melun",
+        lat: MELUN_LAT,
+        lon: MELUN_LON,
+        monitoring_ref: MELUN_STOP_REF,
+        line_ref: LINE_34_REF,
+        buildCards: (departures, currentNow) => buildMelunCards(departures, currentNow),
+      });
     }
-
-    if (stops.length === 0) {
-      return jsonResponse({ error: "Failed to fetch departures" }, 502);
-    }
-
-    return jsonResponse({
-      updated_at: now.toISOString(),
-      stops: sortStopsByDistance(stops, coords),
-    });
   }
 
-  // Hardcoded default fallback when ?profile= is omitted.
-  const includeMelun = showOptional || (coords !== null && isNearMelun(coords));
+  const resolvedByKey = await resolveDeparturesByKey(targets, {
+    primApiKey,
+    cacheStore: deps.cacheStore,
+    fetchStop,
+    now,
+  });
 
-  try {
-    const melunPromise = includeMelun
-      ? fetchStop(MELUN_STOP_REF, LINE_34_REF, primApiKey).catch((error) => {
-        const message = error instanceof Error ? error.message : "Melun PRIM error";
-        console.warn("transilien-next secondary stop error:", message);
-        return null;
-      })
-      : Promise.resolve(null);
-
-    const [bourronPayload, gdlPayload, melunPayload] = await Promise.all([
-      fetchStop(BOURRON_STOP_REF, LINE_R_REF, primApiKey),
-      fetchStop(GDL_STOP_REF, LINE_R_REF, primApiKey),
-      melunPromise,
-    ]);
-
-    const response = buildNextTrainResponse(bourronPayload, gdlPayload, now, melunPayload);
-    return jsonResponse({
-      ...response,
-      stops: sortStopsByDistance(response.stops, coords),
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Upstream PRIM error";
-    console.error("transilien-next error:", message);
-    return jsonResponse({ error: "Failed to fetch departures" }, 502);
-  }
+  return buildStopsResponse(targets, resolvedByKey, coords, now);
 }
 
 if (import.meta.main) {
@@ -540,10 +843,14 @@ if (import.meta.main) {
     const profileStore = supabaseUrl && serviceRoleKey
       ? createSupabaseProfileStore(supabaseUrl, serviceRoleKey)
       : null;
+    const cacheStore = supabaseUrl && serviceRoleKey
+      ? createSupabaseStopCacheStore(supabaseUrl, serviceRoleKey)
+      : null;
 
     return await handleTransilienNextRequest(req, {
       primApiKey: Deno.env.get("PRIM_API_KEY"),
       profileStore,
+      cacheStore,
     });
   });
 }

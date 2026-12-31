@@ -6,9 +6,9 @@ See [`SPEC.md`](SPEC.md) for the functional scope, JSON data contract, UX layout
 
 ## Structure
 
-- `supabase/migrations/` — Postgres schema (`public.profiles` with immutable 6-character codes, RLS enabled, and minimal `SELECT`/`INSERT` grants for `service_role`).
-- `supabase/functions/_shared/` — Shared CORS/JSON helpers, Haversine/coordinate parsing, profile validation, and zero-dependency PostgREST profile store.
-- `supabase/functions/transilien-next/` — Edge Function (Deno / TypeScript) querying the PRIM Île-de-France Mobilités API (`stop-monitoring`), supporting immutable `?profile=<code>` configs, `?show_optional=true`, GPS filtering/sorting, and hardcoded default fallback (`verify_jwt = true`).
+- `supabase/migrations/` — Postgres schema (`public.profiles` with immutable 6-character codes and `public.stop_cache` for 5-minute server-side PRIM caching; RLS enabled with minimal `service_role` grants).
+- `supabase/functions/_shared/` — Shared CORS/JSON helpers, Haversine/coordinate parsing, profile validation, and zero-dependency PostgREST stores (`profiles.ts`, `stop_cache.ts`).
+- `supabase/functions/transilien-next/` — Edge Function (Deno / TypeScript) querying the PRIM Île-de-France Mobilités API (`stop-monitoring`) with 5-minute server-side caching, bounded upstream concurrency (max 2), structured `429`/`502` errors, partial-failure handling, immutable `?profile=<code>` configs, `?show_optional=true`, GPS filtering/sorting, and hardcoded default fallback (`verify_jwt = true`).
 - `supabase/functions/profile/` — Edge Function serving `GET /profile?code=<code>` and immutable `POST /profile` (always generates a new 6-character code).
 - `supabase/functions/search/` — Edge Function serving `GET /search?q=<query>` backed by the public IDFM Open Data API, resolving `StopArea` refs and official hex line colors.
 - `web/` — Zero-build static mobile web client (`index.html` viewer + `config.html` profile configurator + minimal PWA manifest) ready for direct Netlify deployment.
@@ -21,8 +21,8 @@ See [`SPEC.md`](SPEC.md) for the functional scope, JSON data contract, UX layout
 - Copy `supabase/.env.example` to `supabase/.env` and set `PRIM_API_KEY` (never commit secrets).
 - Type-check and run unit tests:
   ```bash
-  deno check supabase/functions/transilien-next/index.ts supabase/functions/transilien-next/index_test.ts supabase/functions/profile/index.ts supabase/functions/profile/index_test.ts supabase/functions/search/index.ts supabase/functions/search/index_test.ts
-  deno test --allow-net=false supabase/functions/transilien-next/index_test.ts supabase/functions/profile/index_test.ts supabase/functions/search/index_test.ts
+  deno check supabase/functions/_shared/stop_cache.ts supabase/functions/_shared/stop_cache_test.ts supabase/functions/transilien-next/index.ts supabase/functions/transilien-next/index_test.ts supabase/functions/profile/index.ts supabase/functions/profile/index_test.ts supabase/functions/search/index.ts supabase/functions/search/index_test.ts
+  deno test --allow-net=false supabase/functions/_shared/stop_cache_test.ts supabase/functions/transilien-next/index_test.ts supabase/functions/profile/index_test.ts supabase/functions/search/index_test.ts
   ```
 - Push database migrations, secret, and deploy all three Edge Functions:
   ```bash

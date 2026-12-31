@@ -49,9 +49,9 @@ A lightweight Garmin Connect IQ watch app (plus a minimal mobile web view) to di
    * Optional minimal `manifest.json` + icon so it can be pinned to a smartphone home screen like a native app (PWA).
    * Useful early on to visually validate the backend JSON contract before compiling Monkey C code.
 
-## 3. JSON Data Contract (Extensible v1 → v4)
+## 3. JSON Data Contract (Extensible v1+)
 
-From v1, the Edge Function response uses a generic structure of "stops" and "cards" to avoid breaking the watch or web rendering code in v2/v3/v4.
+From v1, the Edge Function response uses a generic structure of "stops" and "cards" to avoid breaking the watch or web rendering code in future versions.
 
 ```json
 {
@@ -214,15 +214,65 @@ Optimized for round 390×390 px AMOLED Garmin displays (Forerunner 165 Music `fr
     * If data age **≤ 10 minutes** (initial threshold — to be reassessed after real-world usage): keep displaying the in-memory departures, recompute remaining minutes locally by subtracting elapsed whole minutes, drop departures that have already passed, and clearly indicate staleness/offline status (e.g., `"Offline • 3m ago"`).
     * If data age **> 10 minutes**: discard the stale departures and show an explicit offline/error state.
 
-### v5 — Multi-Line Stop Grouping & Polish (Draft)
 
-* **Status:** Draft / exploratory — not scheduled for implementation in v4.
-* **Candidate Scope:**
-  * **Group multiple lines by physical stop:** Merge entries sharing the same station into a single stop view with cross-line cards, without overflowing the 390×390 watch display.
-  * **Optional direction filtering / custom card labels:** Allow users to filter a stop/line entry to specific destination(s) or override the displayed title (similar to v1's focused cards).
-  * **Lightweight delay / cancellation / disruption status:** Surface optional delay minutes, cancelled state, or short traffic alerts from PRIM when available.
-  * **Watch quick-access & polish:** Explore a Connect IQ `GlanceView`, stop-level pagination indicator alongside card dots, and station-name truncation for long stop names.
-  * **Default profile migration:** Replace the hardcoded fallback in `transilien-next` with a seeded default profile in Postgres once v4 is stable.
+### v5 — Reliability: PRIM Caching & Error Handling
+
+* **Status:** Scope finalized.
+* **Focus:** Protect PRIM quota via transparent server-side caching, and return explicit upstream error responses (globally and per stop) for watch and web clients.
+* **Priority — Transparent server-side PRIM cache (`stop_cache`):**
+  * **Storage:** Supabase Postgres table `stop_cache (cache_key text primary key, departures jsonb not null, fetched_at timestamptz not null)`, with RLS enabled and `service_role`-only access (same pattern as `profiles`). Upsert in place on refresh; no cleanup/purge cron is required for v5.
+  * **Cache key:** Per resolved `(monitoring_ref, line_ref)` pair (`"<monitoring_ref>|<line_ref>"`). Applies to both `?profile=` requests and the hardcoded default route.
+  * **Stored payload (minimal):** Store only the parsed departures required to build cards (`depDate` as ISO-8601 string, `dirRef`, `destRef`, `destName`, `platform`) — **never** the raw PRIM JSON payload.
+  * **TTL:** **5 minutes (300 s)** initial value (may be reassessed after real-world usage). Entries older than 300 s are treated as a cache miss.
+  * **Server-side recomputation & client transparency:**
+    * On every request (cache hit or miss), the Edge Function filters out departures with `depDate < now` and recomputes `next` remaining minutes against the server's `now`.
+    * The success JSON contract is unchanged for caching: `updated_at` stays the response timestamp (`now.toISOString()`), and clients have no visibility into cache hits vs. live PRIM calls.
+    * Existing v4 client behaviors remain unchanged: cold start shows `"Fetching data..."` until the Edge Function responds, and in-session offline drops keep the local 10-minute TTL.
+  * **No stale-if-error fallback:** If a cache entry is missing or expired and the upstream PRIM call fails, the Edge Function must **not** serve expired cached departures. It fails explicitly so the user gets an accurate error state.
+  * **Bounded concurrency for uncached upstream fetches:** Cap concurrent upstream PRIM requests to **2** per Edge Function invocation (replacing unconstrained `Promise.all` / `Promise.allSettled` bursts). Cache hits never trigger upstream requests or consume a concurrency slot.
+* **Bonus (same theme) — Structured upstream error handling (Watch & Web):**
+  * Replace generic `502 "Failed to fetch"` responses with explicit HTTP status codes and structured error codes for upstream PRIM failures. Existing non-PRIM errors (`400`, `404`, `500`) remain unchanged.
+    * **`429 Too Many Requests`** when PRIM returns `429`:
+      * Code: `PRIM_RATE_LIMIT`
+      * Message: `"Failed to fetch: request limit reached on PRIM API"`
+    * **`502 Bad Gateway`** for other upstream failures (HTTP `401`/`403`/`5xx`, timeouts, malformed payloads):
+      * Code: `PRIM_UPSTREAM_ERROR`
+      * Message: `"Failed to fetch: PRIM API returned HTTP <status>"` (or a concise equivalent for timeouts/malformed payloads)
+  * **Partial failure (HTTP `200`):** Applies uniformly to both `?profile=` mode and the default route (`Bourron`, `Gare de Lyon`, `Melun`). When at least one stop succeeds (or is served from valid cache), return HTTP `200` with successful stops containing their `cards`, and each failed stop kept in `stops[]` with `cards: []` and an optional `error` object:
+    ```json
+    {
+      "id": "melun",
+      "name": "Melun",
+      "lat": 48.5262,
+      "lon": 2.6558,
+      "cards": [],
+      "error": {
+        "message": "Failed to fetch: request limit reached on PRIM API",
+        "code": "PRIM_RATE_LIMIT"
+      }
+    }
+    ```
+  * **Total failure (HTTP `429` or `502`):** When every requested stop fails, return:
+    ```json
+    {
+      "error": "Failed to fetch: request limit reached on PRIM API",
+      "code": "PRIM_RATE_LIMIT"
+    }
+    ```
+    HTTP `429` (`PRIM_RATE_LIMIT`) takes precedence over `502` (`PRIM_UPSTREAM_ERROR`) when at least one failed stop hit a rate limit.
+  * **Web client:** Keep the existing 45 s auto-refresh. Surface `error` globally on total failure, or display `stop.error.message` beneath the affected stop heading on partial failure.
+  * **Watch client:** Map `code` to compact labels suited to the 390×390 display (e.g., `PRIM_RATE_LIMIT` → `"Rate limit PRIM"`, `PRIM_UPSTREAM_ERROR` → `"PRIM error"`), falling back to `responseCode` when Connect IQ does not parse the error body as a `Dictionary`. On partial failure, display the stop header and compact error label while preserving swipe navigation to other stops.
+
+### Backlog — Future Features & Polish (Unscheduled)
+
+* **Status:** Unscheduled candidate items to be prioritized into v6+ once v5 is stabilized.
+* **Group multiple lines by physical stop:** Merge entries sharing the same station into a single stop view with cross-line cards, without overflowing the 390×390 watch display.
+* **Optional direction filtering / custom card labels:** Allow users to filter a stop/line entry to specific destination(s) or override the displayed title (similar to v1's focused cards).
+* **Default profile migration:** Replace the hardcoded fallback in `transilien-next` with a seeded default profile in Postgres once v4 is stable *(depends on direction filtering / custom card labels to preserve current default card behavior)*.
+* **Lightweight delay / cancellation / disruption status:** Surface optional delay minutes, cancelled state, or short traffic alerts from PRIM when available.
+* **Watch quick-access & polish:** Explore a Connect IQ `GlanceView`, stop-level pagination indicator alongside card dots, and remaining truncation edge cases (basic stop-name and direction truncation is already in place from v4).
+
+
 
 ## 6. Out of Scope (v1)
 

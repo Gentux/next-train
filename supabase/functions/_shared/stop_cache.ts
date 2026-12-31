@@ -1,3 +1,5 @@
+import { createPostgrestClient } from "./postgrest.ts";
+
 export interface CachedDeparture {
   depDate: string; // ISO-8601 string
   dirRef: string;
@@ -81,12 +83,13 @@ export function createSupabaseStopCacheStore(
   serviceRoleKey: string,
   fetchImpl: typeof fetch = fetch,
 ): StopCacheStore {
-  const baseUrl = `${supabaseUrl.replace(/\/$/, "")}/rest/v1/stop_cache`;
-  const headers: Record<string, string> = {
-    apikey: serviceRoleKey,
-    Authorization: `Bearer ${serviceRoleKey}`,
-    "Content-Type": "application/json",
-  };
+  const client = createPostgrestClient(
+    supabaseUrl,
+    serviceRoleKey,
+    "stop_cache",
+    CACHE_TIMEOUT_MS,
+    fetchImpl,
+  );
 
   return {
     async getMany(keys: string[]): Promise<Map<string, StopCacheEntry>> {
@@ -97,12 +100,10 @@ export function createSupabaseStopCacheStore(
       }
 
       const inFilter = encodeURIComponent(encodePostgrestInList(uniqueKeys));
-      const url = `${baseUrl}?cache_key=in.${inFilter}&select=cache_key,departures,fetched_at`;
-      const response = await fetchImpl(url, {
-        method: "GET",
-        headers,
-        signal: AbortSignal.timeout(CACHE_TIMEOUT_MS),
-      });
+      const response = await client.request(
+        `?cache_key=in.${inFilter}&select=cache_key,departures,fetched_at`,
+        { method: "GET" },
+      );
 
       if (!response.ok) {
         throw new Error(`Supabase GET stop_cache HTTP ${response.status}`);
@@ -122,15 +123,12 @@ export function createSupabaseStopCacheStore(
     },
 
     async upsert(entry: StopCacheEntry): Promise<void> {
-      const url = `${baseUrl}?on_conflict=cache_key`;
-      const response = await fetchImpl(url, {
+      const response = await client.request("?on_conflict=cache_key", {
         method: "POST",
         headers: {
-          ...headers,
           Prefer: "resolution=merge-duplicates,return=minimal",
         },
         body: JSON.stringify(entry),
-        signal: AbortSignal.timeout(CACHE_TIMEOUT_MS),
       });
 
       if (!response.ok) {

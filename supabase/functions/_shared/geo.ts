@@ -29,8 +29,8 @@ export function haversineKm(
 }
 
 export function parseCoordinates(url: URL): Coordinates | null {
-  const rawLat = url.searchParams.get("lat");
-  const rawLon = url.searchParams.get("lon");
+  const rawLat = url.searchParams.get("lat")?.trim() ?? "";
+  const rawLon = url.searchParams.get("lon")?.trim() ?? "";
   if (!rawLat || !rawLon) {
     return null;
   }

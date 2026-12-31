@@ -6,14 +6,7 @@ import {
   STOP_CACHE_TTL_MS,
   type StopCacheEntry,
 } from "./stop_cache.ts";
-
-function assertEquals<T>(actual: T, expected: T, label: string): void {
-  const actualJson = JSON.stringify(actual);
-  const expectedJson = JSON.stringify(expected);
-  if (actualJson !== expectedJson) {
-    throw new Error(`${label}\n  expected: ${expectedJson}\n  actual:   ${actualJson}`);
-  }
-}
+import { assertEquals } from "./test_utils.ts";
 
 Deno.test("makeStopCacheKey joins monitoring_ref and line_ref with pipe", () => {
   assertEquals(
@@ -159,4 +152,52 @@ Deno.test("createSupabaseStopCacheStore encodes getMany and upsert requests", as
     "upsert Prefer header",
   );
   assertEquals(JSON.parse(calls[1].body!), sampleEntry, "upsert body");
+});
+
+Deno.test("createSupabaseStopCacheStore rejects non-array GET and HTTP errors", async () => {
+  const nonArrayStore = createSupabaseStopCacheStore(
+    "https://example.supabase.co",
+    "service-role-key",
+    () =>
+      Promise.resolve(
+        new Response(JSON.stringify({ invalid: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+  );
+
+  let nonArrayFailed = false;
+  try {
+    await nonArrayStore.getMany(["k1"]);
+  } catch (err) {
+    nonArrayFailed = err instanceof Error && err.message.includes("non-array");
+  }
+  assertEquals(nonArrayFailed, true, "non-array payload throws");
+
+  const errorStore = createSupabaseStopCacheStore(
+    "https://example.supabase.co",
+    "service-role-key",
+    () => Promise.resolve(new Response("down", { status: 500 })),
+  );
+
+  let getFailed = false;
+  try {
+    await errorStore.getMany(["k1"]);
+  } catch (err) {
+    getFailed = err instanceof Error && err.message.includes("HTTP 500");
+  }
+  assertEquals(getFailed, true, "GET 500 throws");
+
+  let upsertFailed = false;
+  try {
+    await errorStore.upsert({
+      cache_key: "k1",
+      fetched_at: "2026-12-31T10:00:00.000Z",
+      departures: [],
+    });
+  } catch (err) {
+    upsertFailed = err instanceof Error && err.message.includes("HTTP 500");
+  }
+  assertEquals(upsertFailed, true, "upsert 500 throws");
 });

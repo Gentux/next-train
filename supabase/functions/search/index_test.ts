@@ -1,3 +1,4 @@
+import { assertEquals } from "../_shared/test_utils.ts";
 import {
   escapeOdsqlString,
   handleSearchRequest,
@@ -5,14 +6,6 @@ import {
   parseStopId,
   searchStops,
 } from "./index.ts";
-
-function assertEquals<T>(actual: T, expected: T, label: string): void {
-  const actualJson = JSON.stringify(actual);
-  const expectedJson = JSON.stringify(expected);
-  if (actualJson !== expectedJson) {
-    throw new Error(`${label}\n  expected: ${expectedJson}\n  actual:   ${actualJson}`);
-  }
-}
 
 Deno.test("IDFM identifier helpers convert to STIF refs and escape ODSQL safely", () => {
   assertEquals(
@@ -124,7 +117,57 @@ Deno.test("searchStops resolves StopPoint to StopArea, attaches official colors,
   assertEquals(results[2].lines[0].color, "#3C91DC", "bus 34 color");
 });
 
-Deno.test("handleSearchRequest validates query length", async () => {
+Deno.test("handleSearchRequest validates query length, method, CORS, and upstream errors", async () => {
   const res = await handleSearchRequest(new Request("https://example.com/search?q=a"));
   assertEquals(res.status, 400, "short query rejected");
+
+  const tooLong = "x".repeat(81);
+  const longRes = await handleSearchRequest(new Request(`https://example.com/search?q=${tooLong}`));
+  assertEquals(longRes.status, 400, "overlong query rejected");
+
+  const optionsRes = await handleSearchRequest(
+    new Request("https://example.com/search", { method: "OPTIONS" }),
+  );
+  assertEquals(optionsRes.status, 204, "OPTIONS returns 204");
+
+  const postRes = await handleSearchRequest(
+    new Request("https://example.com/search?q=melun", { method: "POST" }),
+  );
+  assertEquals(postRes.status, 405, "POST rejected with 405");
+
+  const failRes = await handleSearchRequest(
+    new Request("https://example.com/search?q=melun"),
+    () => Promise.resolve(new Response("upstream down", { status: 503 })),
+  );
+  assertEquals(failRes.status, 502, "upstream failure returns 502");
+  assertEquals(failRes.headers.get("Cache-Control"), "no-store", "no-store header");
+});
+
+Deno.test("searchStops degrades gracefully when arrets or line color lookups fail", async () => {
+  const mockFetch: typeof fetch = (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/arrets-lignes/records")) {
+      return Promise.resolve(
+        new Response(JSON.stringify({
+          results: [
+            {
+              id: "IDFM:C00815",
+              stop_id: "IDFM:33753",
+              stop_name: "Ermitage",
+              nom_commune: "Melun",
+              shortname: "34",
+              mode: "Bus",
+              pointgeo: { lat: 48.5262, lon: 2.6558 },
+            },
+          ],
+        })),
+      );
+    }
+    return Promise.resolve(new Response("down", { status: 500 }));
+  };
+
+  const results = await searchStops("Ermitage", mockFetch);
+  assertEquals(results.length, 1, "still returns stop result");
+  assertEquals(results[0].monitoring_ref, "STIF:StopPoint:Q:33753:", "falls back to StopPoint ref");
+  assertEquals(results[0].lines[0].color, "#8A94A6", "falls back to default line color");
 });

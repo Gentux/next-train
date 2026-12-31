@@ -1,3 +1,5 @@
+import { createPostgrestClient } from "./postgrest.ts";
+
 export type StopPriority = "primary" | "optional";
 
 export interface ProfileStopConfig {
@@ -192,36 +194,32 @@ export function validateProfileInput(
 export function createSupabaseProfileStore(
   supabaseUrl: string,
   serviceRoleKey: string,
+  fetchImpl: typeof fetch = fetch,
 ): ProfileStore {
-  const baseUrl = `${supabaseUrl.replace(/\/$/, "")}/rest/v1/profiles`;
-  const headers: Record<string, string> = {
-    apikey: serviceRoleKey,
-    Authorization: `Bearer ${serviceRoleKey}`,
-    "Content-Type": "application/json",
-  };
+  const client = createPostgrestClient(supabaseUrl, serviceRoleKey, "profiles", 5_000, fetchImpl);
 
   return {
     async getByCode(code: string): Promise<ProfileRecord | null> {
-      const url = `${baseUrl}?code=eq.${encodeURIComponent(code)}&select=code,label,stops,created_at&limit=1`;
-      const response = await fetch(url, {
-        method: "GET",
-        headers,
-        signal: AbortSignal.timeout(5_000),
-      });
+      const response = await client.request(
+        `?code=eq.${encodeURIComponent(code)}&select=code,label,stops,created_at&limit=1`,
+        { method: "GET" },
+      );
 
       if (!response.ok) {
         throw new Error(`Supabase GET profiles HTTP ${response.status}`);
       }
 
-      const rows = await response.json() as ProfileRecord[];
-      return rows.length > 0 ? rows[0] : null;
+      const rows = await response.json();
+      if (!Array.isArray(rows)) {
+        throw new Error("Supabase GET profiles returned non-array payload");
+      }
+      return rows.length > 0 ? rows[0] as ProfileRecord : null;
     },
 
     async insert(code: string, input: ProfileInput): Promise<ProfileRecord> {
-      const response = await fetch(baseUrl, {
+      const response = await client.request("", {
         method: "POST",
         headers: {
-          ...headers,
           Prefer: "return=representation",
         },
         body: JSON.stringify({
@@ -229,7 +227,6 @@ export function createSupabaseProfileStore(
           label: input.label,
           stops: input.stops,
         }),
-        signal: AbortSignal.timeout(5_000),
       });
 
       if (response.status === 409) {
@@ -244,11 +241,11 @@ export function createSupabaseProfileStore(
         throw new Error(`Supabase POST profiles HTTP ${response.status}`);
       }
 
-      const rows = await response.json() as ProfileRecord[];
-      if (rows.length === 0) {
+      const rows = await response.json();
+      if (!Array.isArray(rows) || rows.length === 0) {
         throw new Error("Supabase POST profiles returned empty representation");
       }
-      return rows[0];
+      return rows[0] as ProfileRecord;
     },
   };
 }

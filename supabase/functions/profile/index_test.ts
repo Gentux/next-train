@@ -8,15 +8,8 @@ import {
   type ProfileStore,
   validateProfileInput,
 } from "../_shared/profiles.ts";
+import { assertEquals } from "../_shared/test_utils.ts";
 import { handleProfileRequest } from "./index.ts";
-
-function assertEquals<T>(actual: T, expected: T, label: string): void {
-  const actualJson = JSON.stringify(actual);
-  const expectedJson = JSON.stringify(expected);
-  if (actualJson !== expectedJson) {
-    throw new Error(`${label}\n  expected: ${expectedJson}\n  actual:   ${actualJson}`);
-  }
-}
 
 function makeMemoryStore(initial: ProfileRecord[] = []): ProfileStore {
   const rows = new Map<string, ProfileRecord>(initial.map((r) => [r.code, r]));
@@ -151,4 +144,17 @@ Deno.test("POST /profile always creates a new immutable code and retries collisi
     store,
   );
   assertEquals(badCodeRes.status, 400, "invalid code returns 400");
+  assertEquals(badCodeRes.headers.get("Cache-Control"), "no-store", "no-store header");
+
+  const optionsRes = await handleProfileRequest(
+    new Request("https://example.com/profile", { method: "OPTIONS" }),
+    store,
+  );
+  assertEquals(optionsRes.status, 204, "OPTIONS returns 204");
+
+  const deleteRes = await handleProfileRequest(
+    new Request("https://example.com/profile", { method: "DELETE" }),
+    store,
+  );
+  assertEquals(deleteRes.status, 405, "unsupported method returns 405");
 });

@@ -1,0 +1,17 @@
+{
+  "tasks": {
+    "check": "deno check supabase/functions/**/*.ts",
+    "test": "deno test --allow-net=false supabase/functions/**/*_test.ts",
+    "lint": "deno lint supabase/functions",
+    "fmt": "deno fmt supabase/functions",
+    "fmt:check": "deno fmt --check supabase/functions"
+  },
+  "lint": {
+    "rules": {
+      "tags": ["recommended"]
+    }
+  },
+  "fmt": {
+    "lineWidth": 100
+  }
+}

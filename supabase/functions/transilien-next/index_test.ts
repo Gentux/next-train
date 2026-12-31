@@ -1,29 +1,4 @@
-import {
-  BOURRON_STOP_REF,
-  buildGenericStopCards,
-  buildNextTrainResponse,
-  classifyPrimError,
-  extractDepartures,
-  GDL_STOP_REF,
-  handleTransilienNextRequest,
-  isNearMelun,
-  LINE_34_COLOR,
-  LINE_34_REF,
-  LINE_R_REF,
-  MAX_CARDS_PER_STOP,
-  MELUN_LAT,
-  MELUN_LON,
-  MELUN_STOP_REF,
-  MONTARGIS_DEST_REF,
-  normalizePlatform,
-  parseCoordinates,
-  PRIM_INVALID_PAYLOAD_MESSAGE,
-  PRIM_RATE_LIMIT_MESSAGE,
-  PRIM_TIMEOUT_MESSAGE,
-  PrimApiError,
-  type PrimStopMonitoringPayload,
-  selectProfileStops,
-} from "./index.ts";
+import { parseCoordinates } from "../_shared/geo.ts";
 import type { ProfileRecord, ProfileStore } from "../_shared/profiles.ts";
 import {
   makeStopCacheKey,
@@ -31,14 +6,32 @@ import {
   type StopCacheEntry,
   type StopCacheStore,
 } from "../_shared/stop_cache.ts";
-
-function assertEquals<T>(actual: T, expected: T, label: string): void {
-  const actualJson = JSON.stringify(actual);
-  const expectedJson = JSON.stringify(expected);
-  if (actualJson !== expectedJson) {
-    throw new Error(`${label}\n  expected: ${expectedJson}\n  actual:   ${actualJson}`);
-  }
-}
+import { assertEquals } from "../_shared/test_utils.ts";
+import { buildGenericStopCards, MAX_CARDS_PER_STOP, selectProfileStops } from "./cards.ts";
+import {
+  BOURRON_STOP_REF,
+  GDL_STOP_REF,
+  isNearMelun,
+  LINE_34_COLOR,
+  LINE_34_REF,
+  LINE_R_REF,
+  MELUN_LAT,
+  MELUN_LON,
+  MELUN_STOP_REF,
+  MONTARGIS_DEST_REF,
+} from "./default_stops.ts";
+import { handleTransilienNextRequest } from "./index.ts";
+import {
+  classifyPrimError,
+  extractDepartures,
+  fetchStopMonitoring,
+  normalizePlatform,
+  PRIM_INVALID_PAYLOAD_MESSAGE,
+  PRIM_RATE_LIMIT_MESSAGE,
+  PRIM_TIMEOUT_MESSAGE,
+  PrimApiError,
+  type PrimStopMonitoringPayload,
+} from "./prim.ts";
 
 function makeVisit(params: {
   line?: string;
@@ -91,6 +84,11 @@ Deno.test("parseCoordinates and isNearMelun handle valid, missing, and out-of-ra
     null,
     "out-of-range lat",
   );
+  assertEquals(
+    parseCoordinates(new URL("https://example.com/fn?lat=%20&lon=%20")),
+    null,
+    "whitespace-only coords rejected",
+  );
 
   const atMelun = parseCoordinates(
     new URL(`https://example.com/fn?lat=${MELUN_LAT}&lon=${MELUN_LON}`),
@@ -101,7 +99,7 @@ Deno.test("parseCoordinates and isNearMelun handle valid, missing, and out-of-ra
   assertEquals(isNearMelun({ lat: 48.8448, lon: 2.3735 }), false, "gdl outside 5km");
 });
 
-Deno.test("buildNextTrainResponse filters arrivals, cancelled trains, and past trains", () => {
+Deno.test("default route filters arrivals, cancelled trains, and past trains", async () => {
   const now = new Date("2026-12-30T10:30:00.000Z");
 
   const bourronPayload: PrimStopMonitoringPayload = {
@@ -186,7 +184,21 @@ Deno.test("buildNextTrainResponse filters arrivals, cancelled trains, and past t
     },
   };
 
-  const result = buildNextTrainResponse(bourronPayload, gdlPayload, now);
+  const res = await handleTransilienNextRequest(
+    new Request("https://example.com/transilien-next"),
+    {
+      primApiKey: "test-key",
+      now: () => now,
+      fetchStop: (stopRef) =>
+        Promise.resolve(stopRef === BOURRON_STOP_REF ? bourronPayload : gdlPayload),
+    },
+  );
+  assertEquals(res.status, 200, "default route returns 200");
+  assertEquals(res.headers.get("Cache-Control"), "no-store", "no-store header");
+  const result = await res.json() as {
+    updated_at: string;
+    stops: Array<{ id: string; cards: unknown[] }>;
+  };
   assertEquals(result.updated_at, "2026-12-30T10:30:00.000Z", "updated_at");
   assertEquals(result.stops.length, 2, "two stops without melun");
 
@@ -227,7 +239,7 @@ Deno.test("buildNextTrainResponse filters arrivals, cancelled trains, and past t
   }, "gdl to montereau");
 });
 
-Deno.test("buildNextTrainResponse includes Melun bus 34 departures only when payload provided", () => {
+Deno.test("default route includes Melun bus 34 departures when near Melun", async () => {
   const now = new Date("2026-12-30T13:20:00.000Z"); // 14:20 CET
   const empty: PrimStopMonitoringPayload = {};
 
@@ -273,10 +285,20 @@ Deno.test("buildNextTrainResponse includes Melun bus 34 departures only when pay
     },
   };
 
-  const result = buildNextTrainResponse(empty, empty, now, melunPayload);
+  const res = await handleTransilienNextRequest(
+    new Request(`https://example.com/transilien-next?lat=${MELUN_LAT}&lon=${MELUN_LON}`),
+    {
+      primApiKey: "test-key",
+      now: () => now,
+      fetchStop: (stopRef) =>
+        Promise.resolve(stopRef === MELUN_STOP_REF ? melunPayload : empty),
+    },
+  );
+  assertEquals(res.status, 200, "returns 200 near melun");
+  const result = await res.json() as { stops: Array<{ id: string; cards: unknown[] }> };
   assertEquals(result.stops.length, 3, "includes melun stop");
-  assertEquals(result.stops[2].id, "melun", "melun id");
-  assertEquals(result.stops[2].cards, [
+  assertEquals(result.stops[0].id, "melun", "melun sorted nearest first");
+  assertEquals(result.stops[0].cards, [
     {
       title: "Melun → Château-Landon",
       line: "34",
@@ -817,4 +839,99 @@ Deno.test("cache read/write failures degrade gracefully without breaking live re
     },
   );
   assertEquals(res.status, 200, "still returns live response despite cache failure");
+});
+
+Deno.test("fetchStopMonitoring classifies 429, 5xx, timeout, invalid JSON, and bad SIRI payload", async () => {
+  const valid = await fetchStopMonitoring(
+    BOURRON_STOP_REF,
+    LINE_R_REF,
+    "key",
+    () => Promise.resolve(new Response(JSON.stringify(makePayload([])), { status: 200 })),
+  );
+  assertEquals(valid, makePayload([]), "valid payload returned");
+
+  const cases: Array<{
+    name: string;
+    fetchImpl: typeof fetch;
+    expectedStatus: 429 | 502;
+    expectedCode: string;
+    expectedMessage: string;
+  }> = [
+    {
+      name: "429 rate limit",
+      fetchImpl: () => Promise.resolve(new Response("slow down", { status: 429 })),
+      expectedStatus: 429,
+      expectedCode: "PRIM_RATE_LIMIT",
+      expectedMessage: PRIM_RATE_LIMIT_MESSAGE,
+    },
+    {
+      name: "503 upstream",
+      fetchImpl: () => Promise.resolve(new Response("unavailable", { status: 503 })),
+      expectedStatus: 502,
+      expectedCode: "PRIM_UPSTREAM_ERROR",
+      expectedMessage: "Failed to fetch: PRIM API returned HTTP 503",
+    },
+    {
+      name: "timeout",
+      fetchImpl: () => Promise.reject(new DOMException("timed out", "TimeoutError")),
+      expectedStatus: 502,
+      expectedCode: "PRIM_UPSTREAM_ERROR",
+      expectedMessage: PRIM_TIMEOUT_MESSAGE,
+    },
+    {
+      name: "invalid json",
+      fetchImpl: () => Promise.resolve(new Response("{not-json", { status: 200 })),
+      expectedStatus: 502,
+      expectedCode: "PRIM_UPSTREAM_ERROR",
+      expectedMessage: PRIM_INVALID_PAYLOAD_MESSAGE,
+    },
+    {
+      name: "invalid siri structure",
+      fetchImpl: () => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })),
+      expectedStatus: 502,
+      expectedCode: "PRIM_UPSTREAM_ERROR",
+      expectedMessage: PRIM_INVALID_PAYLOAD_MESSAGE,
+    },
+  ];
+
+  for (const tc of cases) {
+    let caught: PrimApiError | null = null;
+    try {
+      await fetchStopMonitoring(BOURRON_STOP_REF, LINE_R_REF, "key", tc.fetchImpl);
+    } catch (err) {
+      if (err instanceof PrimApiError) {
+        caught = err;
+      }
+    }
+    assertEquals(caught?.status, tc.expectedStatus, `${tc.name} status`);
+    assertEquals(caught?.code, tc.expectedCode, `${tc.name} code`);
+    assertEquals(caught?.message, tc.expectedMessage, `${tc.name} message`);
+  }
+});
+
+Deno.test("handleTransilienNextRequest enforces HTTP methods, CORS, missing API key, and DB errors", async () => {
+  const optionsRes = await handleTransilienNextRequest(
+    new Request("https://example.com/transilien-next", { method: "OPTIONS" }),
+  );
+  assertEquals(optionsRes.status, 204, "OPTIONS returns 204");
+
+  const postRes = await handleTransilienNextRequest(
+    new Request("https://example.com/transilien-next", { method: "POST" }),
+  );
+  assertEquals(postRes.status, 405, "POST returns 405");
+
+  const noKeyRes = await handleTransilienNextRequest(
+    new Request("https://example.com/transilien-next"),
+  );
+  assertEquals(noKeyRes.status, 500, "missing PRIM_API_KEY returns 500");
+
+  const dbFailStore: ProfileStore = {
+    getByCode: () => Promise.reject(new Error("DB offline")),
+    insert: () => Promise.reject(new Error("not used")),
+  };
+  const dbFailRes = await handleTransilienNextRequest(
+    new Request("https://example.com/transilien-next?profile=K7M2P9"),
+    { primApiKey: "test-key", profileStore: dbFailStore },
+  );
+  assertEquals(dbFailRes.status, 502, "profile lookup failure returns 502");
 });
